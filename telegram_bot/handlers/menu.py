@@ -258,6 +258,23 @@ class BotStates(StatesGroup):
     entering_contest_proof = State()
 
 
+# Fixed AI shortcuts reuse existing gateways and checks; this mapping cannot create a transaction.
+AI_PAYMENT_SHORTCUTS = {
+    "deposit_syriatel": ("deposit", "syp", "syriatel"),
+    "deposit_sham_syp": ("deposit", "syp", "sham_syp"),
+    "deposit_sham_usd": ("deposit", "usd", "sham_usd"),
+    "deposit_wish_usd": ("deposit", "usd", "wish_usd"),
+    "deposit_usdt_polygon": ("deposit", "usd", "usdt_polygon"),
+    "deposit_usdt_trc": ("deposit", "usd", "usdt_trc"),
+    "deposit_usdt_bep": ("deposit", "usd", "usdt_bep"),
+    "withdraw_syriatel": ("withdraw", "syp", "syriatel"),
+    "withdraw_sham_syp": ("withdraw", "syp", "sham_syp"),
+    "withdraw_sham_usd": ("withdraw", "usd", "sham_usd"),
+    "withdraw_usdt_trc": ("withdraw", "usd", "usdt_trc"),
+    "withdraw_usdt_bep": ("withdraw", "usd", "usdt_bep"),
+}
+
+
 def get_user_menu_keyboard(user_id):
     is_admin = is_admin_user(user_id)
     return get_main_menu_keyboard(is_admin=is_admin)
@@ -2567,6 +2584,44 @@ async def process_withdraw_gateway(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_text(prompt, parse_mode="HTML")
     await state.set_state(BotStates.entering_withdraw_recipient)
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("ai_pay:"))
+async def ai_payment_shortcut_callback(callback: CallbackQuery, state: FSMContext):
+    """Open an allowlisted existing payment screen; never create or confirm a transaction here."""
+    route_key = callback.data.split(":", 1)[1]
+    route = AI_PAYMENT_SHORTCUTS.get(route_key)
+    if not route:
+        await callback.answer("طريقة الدفع المطلوبة غير معروفة.", show_alert=True)
+        return
+
+    flow, currency, gateway = route
+    if flow == "deposit":
+        started = await start_deposit_flow(callback.message, callback.from_user.id, state, edit=True)
+        if not started:
+            await callback.answer()
+            return
+        await state.update_data(deposit_currency=currency)
+        await state.set_state(BotStates.selecting_deposit_gateway)
+        routed_callback = callback.model_copy(update={"data": f"dep_gate_{gateway}"})
+        await process_deposit_gateway(routed_callback, state)
+        return
+
+    started = await start_withdraw_flow(callback.message, callback.from_user.id, state, edit=True)
+    if not started:
+        await callback.answer()
+        return
+    current = await state.get_data()
+    if currency == "usd" and current.get("withdraw_currency") == "syp":
+        await callback.answer(
+            "السحب بالدولار غير متاح حالياً؛ شاشة السحب تعرض الطرق المتاحة لك.",
+            show_alert=True,
+        )
+        return
+    await state.update_data(withdraw_currency=currency)
+    await state.set_state(BotStates.selecting_withdraw_gateway)
+    routed_callback = callback.model_copy(update={"data": f"wit_gate_{gateway}"})
+    await process_withdraw_gateway(routed_callback, state)
 
 
 @router.message(BotStates.entering_withdraw_recipient)

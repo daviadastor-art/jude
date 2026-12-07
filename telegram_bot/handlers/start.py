@@ -46,6 +46,20 @@ def _normalize_ai_intent_text(text: str) -> str:
 
 AI_ACTION_KEYWORDS = {
     "support": ("تواصل مع الدعم", "اتواصل مع الدعم", "احكي مع الدعم", "احكيلي مع الدعم", "اتصل بالدعم", "كلم الدعم", "بدي الدعم", "الدعم الفني", "خدمة العملاء", "خدمة الزبائن", "موظف الدعم", "customer service", "support", "contact support"),
+    # Payment-provider intents precede generic wallet actions to avoid routing to deposit_bot.
+    "deposit_syriatel": ("اشحن سيريتل كاش", "شحن سيريتل كاش", "بدي اشحن سيريتل كاش", "اشحن سرياتيل كاش", "شحن سرياتيل كاش", "بدي اشحن سرياتيل كاش", "ايداع سيريتل كاش", "ايداع سرياتيل كاش", "deposit syriatel cash"),
+    "deposit_sham_syp": ("شحن شام كاش ليرة", "اشحن شام كاش ليرة", "شحن شام كاش بالليرة", "اشحن شام كاش بالليرة", "ايداع شام كاش ليرة", "شحن sham cash syp"),
+    "deposit_sham_usd": ("شحن شام كاش دولار", "اشحن شام كاش دولار", "شحن شام كاش بالدولار", "اشحن شام كاش بالدولار", "ايداع شام كاش دولار", "شحن sham cash usd"),
+    "deposit_wish_usd": ("شحن ويش موني", "اشحن ويش موني", "شحن wish money", "اشحن wish money", "اشحن عبر wish money", "ايداع wish money"),
+    "deposit_usdt_polygon": ("شحن usdt polygon", "اشحن usdt polygon", "ايداع usdt polygon"),
+    "deposit_usdt_trc": ("شحن usdt trc", "اشحن usdt trc", "شحن usdt trc20", "اشحن usdt trc20", "ايداع usdt trc20"),
+    "deposit_usdt_bep": ("شحن usdt bep", "اشحن usdt bep", "شحن usdt bep20", "اشحن usdt bep20", "ايداع usdt bep20"),
+    "deposit_usdt": ("شحن usdt", "اشحن usdt", "بدي اشحن usdt", "ايداع usdt", "شحن تيثر", "اشحن تيثر", "ايداع تيثر"),
+    "withdraw_syriatel": ("سحب سيريتل كاش", "اسحب سيريتل كاش", "سحب سرياتيل كاش", "اسحب سرياتيل كاش", "سحب عبر سيريتل", "اسحب عبر سيريتل كاش", "withdraw syriatel cash"),
+    "withdraw_sham_syp": ("سحب شام كاش ليرة", "اسحب شام كاش ليرة", "سحب شام كاش بالليرة", "سحب sham cash syp"),
+    "withdraw_sham_usd": ("سحب شام كاش دولار", "اسحب شام كاش دولار", "سحب شام كاش بالدولار", "سحب sham cash usd"),
+    "withdraw_usdt_trc": ("سحب usdt trc", "اسحب usdt trc", "سحب usdt trc20", "اسحب usdt trc20", "withdraw usdt trc20"),
+    "withdraw_usdt_bep": ("سحب usdt bep", "اسحب usdt bep", "سحب usdt bep20", "اسحب usdt bep20", "withdraw usdt bep20"),
     "create_account": ("انشاء حساب", "اعمل حساب", "بعمل حساب", "عمل حساب جديد", "فتح حساب", "حساب جديد", "سجل حساب", "تسجيل حساب", "انشاء حساب ايشانسي", "حساب جديد ichancy"),
     "deposit_game": ("شحن حساب ichancy", "اشحن حساب ichancy", "بدي اشحن حساب ichancy", "شحن رصيد حساب ichancy", "شحن حساب ايشانسي", "اشحن حساب ايشانسي", "بدي اشحن حساب ايشانسي", "شحن رصيد ايشانسي", "شحن ichancy", "اشحن ichancy", "بدي اشحن ايشانسي", "شحن ايشانسي", "اشحن ايشانسي", "شحن اي شانسي", "شحن اي تشانسي", "شحن اللعبة", "اشحن اللعبة", "بدي اشحن اللعبة", "شحن حساب اللعبة", "ايداع اللعبة", "ايداع ichancy", "اشحن حسابي باللعبة", "عبي حساب اللعبه"),
     "withdraw_game": ("سحب من ichancy", "اسحب من ichancy", "بدي اسحب من ichancy", "سحب ichancy", "سحب ايشانسي", "اسحب ايشانسي", "بدي اسحب ايشانسي", "سحب اللعبة", "اسحب اللعبة", "اسحب من اللعبة", "بدي اسحب من اللعبة", "سحب من اللعبة", "سحب حساب اللعبة", "سحب حسابي باللعبة", "طلعلي رصيدي من اللعبة"),
@@ -67,6 +81,22 @@ AI_ACTION_KEYWORDS = {
     "website": ("موقع البوت", "افتح الموقع", "الموقع الرسمي", "website", "site"),
     "app": ("تحميل التطبيق", "نزل التطبيق", "رابط التطبيق", "تنزيل التطبيق", "app download", "download app"),
     "facebook": ("فيسبوك", "facebook", "صفحة البوت", "صفحة الفيس"),
+}
+
+# intent -> (existing gateway callback, button label, flow, currency)
+AI_PAYMENT_ROUTES = {
+    "deposit_syriatel": ("dep_gate_syriatel", "🔹 Syriatel Cash", "deposit", "syp"),
+    "deposit_sham_syp": ("dep_gate_sham_syp", "Sham Cash (SYP)", "deposit", "syp"),
+    "deposit_sham_usd": ("dep_gate_sham_usd", "Sham Cash (USD)", "deposit", "usd"),
+    "deposit_wish_usd": ("dep_gate_wish_usd", "💸 Wish Money (USD)", "deposit", "usd"),
+    "deposit_usdt_polygon": ("dep_gate_usdt_polygon", "USDT - Polygon", "deposit", "usd"),
+    "deposit_usdt_trc": ("dep_gate_usdt_trc", "USDT - TRC20", "deposit", "usd"),
+    "deposit_usdt_bep": ("dep_gate_usdt_bep", "USDT - BEP20", "deposit", "usd"),
+    "withdraw_syriatel": ("wit_gate_syriatel", "🔹 Syriatel Cash", "withdraw", "syp"),
+    "withdraw_sham_syp": ("wit_gate_sham_syp", "Sham Cash (SYP)", "withdraw", "syp"),
+    "withdraw_sham_usd": ("wit_gate_sham_usd", "Sham Cash (USD)", "withdraw", "usd"),
+    "withdraw_usdt_trc": ("wit_gate_usdt_trc", "USDT - TRC20", "withdraw", "usd"),
+    "withdraw_usdt_bep": ("wit_gate_usdt_bep", "USDT - BEP20", "withdraw", "usd"),
 }
 
 
@@ -107,6 +137,17 @@ def get_ai_action_keyboard(question: str):
         for phrase in (" شو هي ", " ما هي ", " شو يعني ", " اشرح لي ")
     ):
         return None
+    if intent == "deposit_usdt":
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text=AI_PAYMENT_ROUTES[key][1], callback_data=f"ai_pay:{key}")]
+            for key in ("deposit_usdt_polygon", "deposit_usdt_trc", "deposit_usdt_bep")
+        ])
+    payment_route = AI_PAYMENT_ROUTES.get(intent)
+    if payment_route:
+        _callback_data, label, _flow, _currency = payment_route
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            premium_button(text=label, callback_data=f"ai_pay:{intent}")
+        ]])
     callbacks = {
         "create_account": ("create_ichancy_account", "إنشاء حساب iChancy"),
         "deposit_game": ("deposit_game_acc", "شحن حساب iChancy"),
@@ -155,6 +196,26 @@ def get_ai_action_keyboard(question: str):
             premium_button(text=label, url=url)
         ]])
     return None
+
+
+def enforce_ai_payment_action_line(answer: str, question: str) -> str:
+    """Keep the assistant's final payment instruction aligned with its button(s)."""
+    intent = get_ai_action_intent(question)
+    lines = (answer or "").strip().splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and any(token in lines[-1].casefold() for token in ("👈", "اضغط", "اكبس", "زر ", "كبسة")):
+        lines.pop()
+    if intent == "deposit_usdt":
+        lines.append("👈 اختر شبكة USDT المناسبة من الأزرار أدناه: Polygon أو TRC20 أو BEP20.")
+        return "\n".join(lines)
+    route = AI_PAYMENT_ROUTES.get(intent)
+    if not route:
+        return answer
+    _callback_data, label, flow, _currency = route
+    flow_label = "الشحن" if flow == "deposit" else "السحب"
+    lines.append(f"👈 اضغط زر «{label}» لفتح شاشة {flow_label}.")
+    return "\n".join(lines)
 
 # 🛠️ إصلاح: قائمة الأدمن مع التسامح مع عدم وجود ADMIN_IDS في الإعدادات
 ADMIN_IDS = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
@@ -811,6 +872,7 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
     await state.clear()
     ok = answer != AI_UNAVAILABLE_MESSAGE
     if ok:
+        answer = enforce_ai_payment_action_line(answer, question)
         add_to_conversation(telegram_id, "user", sanitize_user_text(question))
         add_to_conversation(telegram_id, "assistant", answer)
         text = format_ai_answer_html(answer, intent=intent, sensitive=has_sensitive_data(question))

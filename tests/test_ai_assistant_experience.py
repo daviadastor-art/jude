@@ -3,7 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from telegram_bot import ai_assistant
-from telegram_bot.handlers.start import ai_assistant_answer_handler, get_ai_action_intent, get_ai_action_keyboard
+from telegram_bot.handlers.start import (
+    ai_assistant_answer_handler,
+    enforce_ai_payment_action_line,
+    get_ai_action_intent,
+    get_ai_action_keyboard,
+)
 from telegram_bot.middlewares.captcha import start_captcha
 from telegram_bot.middlewares.terms_check import get_captcha_prompt_text
 
@@ -60,6 +65,37 @@ class AIAssistantExperienceTests(unittest.TestCase):
                 self.assertEqual(get_ai_action_intent(question), intent)
                 keyboard = get_ai_action_keyboard(question)
                 self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, callback_data)
+
+    def test_specific_payment_requests_map_to_provider_buttons(self):
+        cases = (
+            ("بدي اشحن سرياتيل كاش", "deposit_syriatel", "🔹 Syriatel Cash"),
+            ("شحن شام كاش بالليرة", "deposit_sham_syp", "Sham Cash (SYP)"),
+            ("شحن شام كاش بالدولار", "deposit_sham_usd", "Sham Cash (USD)"),
+            ("اشحن عبر Wish Money", "deposit_wish_usd", "💸 Wish Money (USD)"),
+            ("شحن USDT Polygon", "deposit_usdt_polygon", "USDT - Polygon"),
+            ("بدي اشحن USDT TRC20", "deposit_usdt_trc", "USDT - TRC20"),
+            ("اشحن USDT BEP20", "deposit_usdt_bep", "USDT - BEP20"),
+        )
+        for question, intent, label in cases:
+            with self.subTest(question=question):
+                self.assertEqual(get_ai_action_intent(question), intent)
+                button = get_ai_action_keyboard(question).inline_keyboard[0][0]
+                self.assertEqual(button.callback_data, f"ai_pay:{intent}")
+                self.assertEqual(button.text, label)
+
+    def test_unspecified_usdt_deposit_offers_network_choices_not_generic_deposit(self):
+        question = "بدي اشحن usdt"
+        self.assertEqual(get_ai_action_intent(question), "deposit_usdt")
+        buttons = [button for row in get_ai_action_keyboard(question).inline_keyboard for button in row]
+        self.assertEqual(
+            [button.callback_data for button in buttons],
+            ["ai_pay:deposit_usdt_polygon", "ai_pay:deposit_usdt_trc", "ai_pay:deposit_usdt_bep"],
+        )
+        answer = enforce_ai_payment_action_line(
+            "🪙 شحن USDT\n\n👈 اضغط زر شحن رصيد البوت للمتابعة.", question
+        )
+        self.assertIn("اختر شبكة USDT المناسبة", answer)
+        self.assertNotIn("شحن رصيد البوت", answer)
 
     def test_link_and_guide_requests_are_classified(self):
         cases = (
