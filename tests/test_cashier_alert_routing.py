@@ -25,7 +25,7 @@ class CashierAlertRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["chat_id"], "-100-test-group")
         self.assertIn("رصيد منخفض عند الكاشير", kwargs["text"])
         self.assertIn("رصيد وكيل iChancy: 0", kwargs["text"])
-        self.assertIn("Texas: غير متاح", kwargs["text"])
+        self.assertNotIn("Texas", kwargs["text"])
 
     async def test_api_provider_balance_alerts_use_configured_thresholds(self):
         bot = AsyncMock()

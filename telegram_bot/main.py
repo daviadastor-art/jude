@@ -436,13 +436,11 @@ async def check_agent_balance_and_alert(bot: Bot):
             return False
 
         agent_wallet_line = f"🎰 iChancy: {format_wallet_balance(agent_balance)}"
-        texas_balance = getattr(ichancy_api_client, 'texas_agent_balance', None)
-        texas_wallet_line = f"🎴 Texas: {format_wallet_balance(Decimal(str(texas_balance)))}" if texas_balance is not None else "🎴 Texas: غير متاح"
         alert_text = (
             "🪫 <b>رصيد منخفض عند الكاشير</b>\n"
             + "\n".join(low_balances)
             + "\n\n💼 <b>أرصدة الوكلاء الآن</b>\n"
-            + f"{agent_wallet_line}\n{texas_wallet_line}\n"
+            + f"{agent_wallet_line}\n"
             + "عبّئ الرصيد حتى لا تتأخر عمليات اللاعبين."
         )
 
