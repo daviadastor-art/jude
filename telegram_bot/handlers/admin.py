@@ -1526,7 +1526,7 @@ async def manual_confirm_uncertain_withdraw_callback(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("preapprove_withdraw_"))
 async def preapprove_withdraw_callback(callback: CallbackQuery):
-    """Notify the player of preliminary acceptance only; never moves money or edits request controls."""
+    """Notify preliminary acceptance and remove only its completed action button."""
     if not await ensure_admin_callback(callback):
         return
     try:
@@ -1536,26 +1536,55 @@ async def preapprove_withdraw_callback(callback: CallbackQuery):
         return
 
     result = await asyncio.to_thread(repo.claim_withdraw_preliminary_notification, tx_id)
-    if not result.get('success'):
-        text = "سبق إرسال إشعار القبول المبدئي." if result.get('reason') == 'already_notified' else "الطلب غير معلّق أو غير موجود."
-        await safe_answer_callback(callback, text, show_alert=True)
+    already_notified = not result.get('success') and result.get('reason') == 'already_notified'
+    if not result.get('success') and not already_notified:
+        await safe_answer_callback(callback, "الطلب غير معلّق أو غير موجود.", show_alert=True)
         return
 
-    tx = result['transaction']
-    try:
-        await callback.bot.send_message(
-            chat_id=tx['user_telegram_id'],
-            text=(f"👍 <b>تمت الموافقة مبدئياً على طلب السحب #{tx_id}</b>\n\n"
-                  "يجري تجهيز الطلب ومعالجته الآن من قبل الإدارة. هذا إشعار مبدئي فقط؛ لم يتم تنفيذ التحويل بعد، "
-                  "وسنرسل لك إشعاراً فور اكتمال عملية السحب."),
-            parse_mode="HTML",
-        )
-    except Exception as exc:
-        await asyncio.to_thread(repo.reset_withdraw_preliminary_notification, tx_id)
-        logger.warning("Failed to send preliminary withdrawal notice for %s: %s", tx_id, exc)
-        await safe_answer_callback(callback, "تعذّر إرسال الإشعار للمستخدم؛ أُتيح إعادة المحاولة.", show_alert=True)
-        return
-    await safe_answer_callback(callback, "تم إرسال القبول المبدئي؛ لم يحدث تحويل وبقيت أزرار الطلب كما هي.")
+    if not already_notified:
+        tx = result['transaction']
+        try:
+            await callback.bot.send_message(
+                chat_id=tx['user_telegram_id'],
+                text=(f"👍 <b>تمت الموافقة مبدئياً على طلب السحب #{tx_id}</b>\n\n"
+                      "يجري تجهيز الطلب ومعالجته الآن من قبل الإدارة. هذا إشعار مبدئي فقط؛ لم يتم تنفيذ التحويل بعد، "
+                      "وسنرسل لك إشعاراً فور اكتمال عملية السحب."),
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            await asyncio.to_thread(repo.reset_withdraw_preliminary_notification, tx_id)
+            logger.warning("Failed to send preliminary withdrawal notice for %s: %s", tx_id, exc)
+            await safe_answer_callback(callback, "تعذّر إرسال الإشعار للمستخدم؛ أُتيح إعادة المحاولة.", show_alert=True)
+            return
+
+    message = callback.message
+    original_text = (
+        getattr(message, 'html_text', None)
+        or getattr(message, 'text', None)
+        or getattr(message, 'html_caption', None)
+        or getattr(message, 'caption', None)
+        or ''
+    )
+    status_text = "👍 <b>مقبول مبدئياً.</b> لم يتم تنفيذ التحويل بعد."
+    keyboard = getattr(message, 'reply_markup', None)
+    rows = getattr(keyboard, 'inline_keyboard', None) or []
+    filtered_rows = []
+    for row in rows:
+        filtered = [button for button in row if getattr(button, 'callback_data', None) != f"preapprove_withdraw_{tx_id}"]
+        if filtered:
+            filtered_rows.append(filtered)
+    updated_markup = InlineKeyboardMarkup(inline_keyboard=filtered_rows) if keyboard is not None else None
+    updated_text = original_text if status_text in original_text else append_final_status(original_text, status_text)
+    if not updated_text:
+        updated_text = f"📬 <b>طلب سحب #{tx_id}</b>\n\n{status_text}"
+    await safe_edit_status_message(
+        message,
+        updated_text,
+        parse_mode="HTML",
+        reply_markup=updated_markup,
+    )
+    response = "سبق إرسال الإشعار؛ نُظّفت أزرار الطلب." if already_notified else "تم إرسال القبول المبدئي؛ لم يتم تنفيذ التحويل."
+    await safe_answer_callback(callback, response)
 
 
 @router.callback_query(F.data.startswith("processing_withdraw_"))

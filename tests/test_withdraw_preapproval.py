@@ -2,21 +2,44 @@ import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+from aiogram.types import InlineKeyboardButton
 
 from telegram_bot.handlers import admin, menu
 
 
 class PreliminaryWithdrawalNoticeTests(unittest.TestCase):
     def make_callback(self, bot, callback_data="preapprove_withdraw_41"):
+        buttons = [
+            [InlineKeyboardButton(text="قبول مبدئي", callback_data="preapprove_withdraw_41"), InlineKeyboardButton(text="رفض", callback_data="reject_withdraw_41")],
+            [InlineKeyboardButton(text="مراسلة", callback_data="withdraw_message_41")],
+        ]
         return SimpleNamespace(
             data=callback_data,
             from_user=SimpleNamespace(id=12345),
             bot=bot,
-            message=SimpleNamespace(edit_text=AsyncMock(), edit_reply_markup=AsyncMock()),
+            message=SimpleNamespace(
+                text="طلب سحب #41\nالتفاصيل المالية الكاملة\nبيانات المستلم",
+                caption=None,
+                reply_markup=SimpleNamespace(inline_keyboard=buttons),
+                edit_text=AsyncMock(), edit_caption=AsyncMock(), answer=AsyncMock(),
+            ),
             answer=AsyncMock(),
         )
 
-    def test_preliminary_notice_does_not_transfer_or_remove_action_keyboard(self):
+    def assert_updated_request(self, callback):
+        callback.message.edit_text.assert_awaited_once()
+        args = callback.message.edit_text.await_args.kwargs
+        text = callback.message.edit_text.await_args.args[0]
+        self.assertIn("التفاصيل المالية الكاملة", text)
+        self.assertIn("بيانات المستلم", text)
+        self.assertIn("مقبول مبدئياً", text)
+        self.assertIn("لم يتم تنفيذ التحويل بعد", text)
+        rows = args["reply_markup"].inline_keyboard
+        self.assertEqual([[button.callback_data for button in row] for row in rows], [
+            ["reject_withdraw_41"], ["withdraw_message_41"]
+        ])
+
+    def test_preliminary_notice_preserves_details_and_removes_only_preapproval_button(self):
         bot = SimpleNamespace(send_message=AsyncMock())
         callback = self.make_callback(bot)
         tx = {
@@ -38,18 +61,20 @@ class PreliminaryWithdrawalNoticeTests(unittest.TestCase):
         self.assertIn("موافقة مبدئياً", notice)
         self.assertIn("لم يتم تنفيذ التحويل بعد", notice)
         self.assertIn("فور اكتمال عملية السحب", notice)
-        callback.message.edit_text.assert_not_awaited()
-        callback.message.edit_reply_markup.assert_not_awaited()
+        self.assert_updated_request(callback)
         reset.assert_not_called()
 
-    def test_already_notified_request_does_not_send_duplicate_notice(self):
+    def test_already_notified_request_cleans_button_without_duplicate_notice(self):
         bot = SimpleNamespace(send_message=AsyncMock())
         callback = self.make_callback(bot)
+        status = "👍 <b>مقبول مبدئياً.</b> لم يتم تنفيذ التحويل بعد."
+        callback.message.text += f"\n\n{status}"
         with patch.object(admin, "ensure_admin_callback", new=AsyncMock(return_value=True)), \
              patch.object(admin.repo, "claim_withdraw_preliminary_notification", return_value={"success": False, "reason": "already_notified"}):
             asyncio.run(admin.preapprove_withdraw_callback(callback))
         bot.send_message.assert_not_awaited()
-        callback.message.edit_text.assert_not_awaited()
+        self.assert_updated_request(callback)
+        self.assertEqual(callback.message.edit_text.await_args.args[0].count(status), 1)
 
     def test_failed_notice_releases_idempotency_claim_for_retry(self):
         bot = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("blocked")))
