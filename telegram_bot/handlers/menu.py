@@ -4,7 +4,7 @@ import random
 import string
 import logging
 import html
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import datetime
 from contextlib import suppress
 from aiogram import Router, F
@@ -328,6 +328,8 @@ def validate_recipient_by_gateway(gateway: str, recipient: str):
         return False, "⛔ رقم الهاتف غير صالح. يرجى إدخال رقم صحيح."
     if gateway in ['sham_syp', 'sham_usd'] and not is_valid_sham_account(recipient):
         return False, "⛔ معرف أو رقم حساب شام كاش غير صالح."
+    if gateway == 'wish_usd' and not is_valid_sham_account(recipient):
+        return False, "⛔ معرّف أو رقم حساب Wish Money غير صالح."
     if gateway in ['usdt_trc', 'usdt_bep'] and not is_valid_usdt_address(recipient):
         return False, "⛔ عنوان المحفظة غير صالح مبدئياً."
     return True, None
@@ -526,13 +528,15 @@ async def start_withdraw_flow(target_message, user_id, state: FSMContext, edit=F
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [premium_button(text="🔹 Syriatel Cash", callback_data="wit_gate_syriatel")],
             [premium_button(text="📲 Sham Cash (SYP)", callback_data="wit_gate_sham_syp")],
+            [premium_button(text="💸 Wish Money (USD)", callback_data="wit_gate_wish_usd")],
             [premium_button(text="↩️ القائمة الرئيسية", callback_data="back_to_main_menu")]
         ])
         await _deliver_flow_message(
             target_message,
             f"📬 <b>سحب من البوت (ليرة سورية):</b>\n\n"
             f"🪙 رصيدك: <code>{safe_balance(user):,} ل.س جديدة</code>\n"
-            "🚧 السحب بالدولار غير متاح لأنك لم تقم بإيداع دولار سابقاً.\n\n"
+            "💸 يمكنك سحب رصيد الليرة إلى Wish Money بالدولار حسب سعر بيع الدولار المعتمد.\n"
+            "🚧 وسائل السحب الأخرى بالدولار تتطلب إيداعاً سابقاً بالدولار.\n\n"
             "اختر طريقة السحب:",
             reply_markup=keyboard,
             edit=edit,
@@ -621,17 +625,23 @@ def _user_auto_verification_note(result):
     return f"تعذّر التحقق آلياً: {reason_text} طلبك قيد المراجعة اليدوية."
 
 
-def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gateway, recipient, gross_label, commission_label, net_label, user_balance_before, player_id=None, ichancy_username=None, display_name=None, summary=None, bonus_balance=0, request_time=None):
+def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gateway, recipient, gross_label, commission_label, net_label, user_balance_before, player_id=None, ichancy_username=None, display_name=None, summary=None, bonus_balance=0, request_time=None, exchange_rate=None):
     username_text = html.escape(f"@{username}" if username else "بدون معرف")
     name_text = html.escape(str(display_name or 'غير متوفر'))
     gateway_labels = {
         'syriatel': 'سيريتل كاش • سوري',
         'sham_syp': 'شام كاش • سوري', 'sham_usd': 'شام كاش • دولار',
+        'wish_usd': 'Wish Money • دولار',
         'usdt_polygon': 'USDT Polygon', 'usdt_trc': 'USDT TRC20', 'usdt_bep': 'USDT BEP20',
     }
     gateway_name = gateway_labels.get(gateway, gateway.upper())
     summary = summary or {}
     request_time = request_time or datetime.now().strftime('%Y-%m-%d %H:%M')
+    exchange_rate_line = (
+        f"💱 <b>سعر بيع الدولار المعتمد:</b> <code>1 USD = {Decimal(str(exchange_rate)):,.2f} ل.س جديدة</code>\n"
+        if exchange_rate is not None and gateway in {'sham_usd', 'wish_usd', 'usdt_trc', 'usdt_bep'}
+        else ""
+    )
     msg = (
         f"📤 <b>طلب سحب #{tx_id} — ⏳ بانتظار موافقة الإدارة</b>\n"
         "عند الموافقة اليدوية يُسجَّل التحويل بعد تنفيذه من الإدارة؛ والتحويل الآلي متاح فقط للوسائل المدعومة.\n"
@@ -644,6 +654,7 @@ def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gat
     msg += (
         "━━━━━━━━━━━━━━━\n"
         f"💵 <b>المبلغ المخصوم:</b> {_fmt_syp_dual(entered_syp)} (العمولة {html.escape(str(commission_label))})\n"
+        f"{exchange_rate_line}"
         f"📈 <b>القيمة قبل العمولة:</b> <code>{html.escape(str(gross_label))}</code>\n"
         f"💸 <b>المطلوب تحويله:</b> <code>{html.escape(str(net_label))}</code>\n"
         "━━━━━━━━━━━━━━━\n"
@@ -2572,6 +2583,7 @@ async def process_withdraw_currency(callback: CallbackQuery, state: FSMContext):
     else:
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [premium_button(text="📲 Sham Cash (USD)", callback_data="wit_gate_sham_usd")],
+            [premium_button(text="💸 Wish Money (USD)", callback_data="wit_gate_wish_usd")],
             [premium_button(text="🪙 USDT - TRC20", callback_data="wit_gate_usdt_trc")],
             [premium_button(text="🪙 USDT - BEP20", callback_data="wit_gate_usdt_bep")],
             [premium_button(text="↩️ القائمة", callback_data="withdraw_bot")]
@@ -2588,12 +2600,16 @@ async def process_withdraw_gateway(callback: CallbackQuery, state: FSMContext):
     if gateway == 'mtn':
         await callback.answer("⚠️ طريقة MTN Cash غير متاحة حالياً. اختر وسيلة دفع أخرى.", show_alert=True)
         return
-    await state.update_data(withdraw_gateway=gateway)
+    await state.update_data(
+        withdraw_gateway=gateway,
+        **({"withdraw_currency": "usd"} if gateway == "wish_usd" else {}),
+    )
 
     prompt = {
         'syriatel': "🔹 <b>سحب سيريتل كاش:</b>\n\nيرجى إدخال رقم الهاتف المستلم:",
         'sham_syp': "📲 <b>سحب شام كاش (ليرة):</b>\n\nيرجى إدخال رقم حساب شام كاش المستلم:",
         'sham_usd': "📲 <b>سحب شام كاش (دولار):</b>\n\nيرجى إدخال رقم حساب شام كاش بالدولار المستلم:",
+        'wish_usd': "💸 <b>سحب Wish Money (USD):</b>\n\nيرجى إدخال معرّف أو رقم حساب Wish Money المستلم:",
         'usdt_trc': "🪙 <b>سحب USDT (TRC-20):</b>\n\nيرجى إدخال عنوان المحفظة بدقة:",
         'usdt_bep': "🪙 <b>سحب USDT (BEP-20):</b>\n\nيرجى إدخال عنوان المحفظة بدقة:"
     }.get(gateway, "الرجاء إدخال تفاصيل المستلم:")
@@ -2694,24 +2710,25 @@ async def process_withdraw_amount(message: Message, state: FSMContext):
     recipient = data.get('withdraw_recipient')
 
     bot_settings = await asyncio.to_thread(repo.get_bot_settings)
-    usd_sell_rate = float(bot_settings['usd_sell_rate'])
-    withdraw_commission = float(bot_settings['withdraw_commission'])
+    usd_sell_rate = Decimal(str(bot_settings.get('usd_sell_rate') or 0))
+    withdraw_commission = Decimal(str(bot_settings.get('withdraw_commission') or 0))
     wheel_commission_active = await asyncio.to_thread(repo.has_user_wheel_first_withdraw_commission, message.from_user.id)
-    withdraw_commission = await asyncio.to_thread(repo.get_user_wheel_withdraw_commission, message.from_user.id, withdraw_commission)
+    withdraw_commission = Decimal(str(await asyncio.to_thread(repo.get_user_wheel_withdraw_commission, message.from_user.id, float(withdraw_commission))))
 
     if entered_syp > safe_balance(user):
         await message.answer(f"⛔ رصيدك غير كافٍ! رصيدك الحالي: <code>{safe_balance(user):,} ل.س جديدة</code>. أعد إدخال المبلغ:", parse_mode="HTML")
         return
 
     if currency == 'usd':
-        if usd_sell_rate == 0:
+        if usd_sell_rate <= 0:
             await message.answer("⚠️ <b>تعذّر إتمام السحب</b>\n\nيوجد خطأ في سعر بيع الدولار. تواصل مع الدعم.", parse_mode="HTML")
             await state.clear()
             return
-        usd_value = entered_syp / usd_sell_rate
-        commission_value = usd_value * (withdraw_commission / 100.0)
-        net_value = usd_value - commission_value
-        rate_display = f"{usd_sell_rate:,} SYP"
+        usd_quantum = Decimal("0.01")
+        usd_value = (Decimal(entered_syp) / usd_sell_rate).quantize(usd_quantum, rounding=ROUND_HALF_UP)
+        commission_value = (usd_value * withdraw_commission / Decimal(100)).quantize(usd_quantum, rounding=ROUND_HALF_UP)
+        net_value = (usd_value - commission_value).quantize(usd_quantum, rounding=ROUND_HALF_UP)
+        rate_display = f"1 USD = {usd_sell_rate:,.2f} ل.س جديدة"
         currency_label = "USD"
         commission_label = f"{commission_value:,.2f} USD"
         net_label = f"{net_value:,.2f} USD"
@@ -2719,7 +2736,7 @@ async def process_withdraw_amount(message: Message, state: FSMContext):
 
         # 🌟 تحقق من أدنى سحب بالدولار
         min_usd = _get_min_withdraw_usd()
-        if net_value < min_usd:
+        if net_value < Decimal(str(min_usd)):
             await message.answer(
                 f"⚠️ <b>مبلغ السحب أقل من الحد الأدنى</b>\n\n"
                 f"• الحد الأدنى: <code>${min_usd}</code>\n"
@@ -2729,17 +2746,24 @@ async def process_withdraw_amount(message: Message, state: FSMContext):
             )
             return
     else:
-        commission_value = entered_syp * (withdraw_commission / 100.0)
-        net_value = entered_syp - commission_value
+        commission_value = (
+            Decimal(entered_syp) * withdraw_commission / Decimal(100)
+        ).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        net_value = Decimal(entered_syp) - commission_value
         rate_display = "—"
         currency_label = "SYP"
         commission_label = f"{commission_value:,.0f} SYP"
         net_label = f"{net_value:,.0f} SYP"
         gross_label = f"{entered_syp:,.0f} SYP"
 
-    # Persist and transfer the exact rounded amount shown to both user and admins.
-    payout_quantum = Decimal("0.01") if currency_label == "USD" else Decimal("1")
-    net_value = float(Decimal(str(net_value)).quantize(payout_quantum))
+    # Persist exactly the payout amount displayed to the user and admins.
+    if currency_label == "USD":
+        net_value = float(net_value)
+        commission_value = float(commission_value)
+    else:
+        payout_quantum = Decimal("1")
+        net_value = float(Decimal(str(net_value)).quantize(payout_quantum, rounding=ROUND_HALF_UP))
+        commission_value = float(commission_value)
     net_label = f"{net_value:,.2f} USD" if currency_label == "USD" else f"{net_value:,.0f} SYP"
 
     await state.update_data(
@@ -2751,7 +2775,8 @@ async def process_withdraw_amount(message: Message, state: FSMContext):
         commission_label=commission_label,
         net_label=net_label,
         gross_label=gross_label,
-        wheel_commission_percent=withdraw_commission if wheel_commission_active else 0
+        wheel_commission_percent=float(withdraw_commission) if wheel_commission_active else 0,
+        exchange_rate=str(usd_sell_rate) if currency_label == "USD" else None,
     )
 
     confirm_msg = (
@@ -2813,8 +2838,8 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
         await safe_answer_callback(callback, "🚧 بيانات الطلب غير مكتملة.", show_alert=True)
         return
 
-    if gateway in {'sham_syp', 'sham_usd'}:
-        expected_currency = 'USD' if gateway == 'sham_usd' else 'SYP'
+    if gateway in {'sham_syp', 'sham_usd', 'wish_usd'}:
+        expected_currency = 'USD' if gateway in {'sham_usd', 'wish_usd'} else 'SYP'
         try:
             net_value = Decimal(str(net_value))
         except (InvalidOperation, TypeError, ValueError):
@@ -2836,9 +2861,9 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
         amount=entered_syp,
         payment_method=gateway,
         transfer_number=f"Code: {short_tx_code} | Recipient: {recipient}" + (f" | WheelCommission={float(data.get('wheel_commission_percent') or 0):g}%" if float(data.get('wheel_commission_percent') or 0) > 0 else ''),
-        withdraw_recipient=recipient if gateway in {'sham_syp', 'sham_usd'} else None,
-        withdraw_net_amount=net_value if gateway in {'sham_syp', 'sham_usd'} else None,
-        withdraw_currency=currency_label if gateway in {'sham_syp', 'sham_usd'} else None,
+        withdraw_recipient=recipient if gateway in {'sham_syp', 'sham_usd', 'wish_usd'} else None,
+        withdraw_net_amount=net_value if gateway in {'sham_syp', 'sham_usd', 'wish_usd'} else None,
+        withdraw_currency=currency_label if gateway in {'sham_syp', 'sham_usd', 'wish_usd'} else None,
     )
 
     if not atomic_result.get('success'):
@@ -2904,6 +2929,7 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
         summary=withdraw_summary,
         bonus_balance=user.get('bonus_balance', 0),
         request_time=request_time,
+        exchange_rate=data.get('exchange_rate'),
     )
     copy_wd_label = _fmt_syp_copy_label(entered_syp)
     # 🌟 (Update 5) زر نسخ ذكي ينسخ الصافي بعد العمولة، حسب نوع الوسيلة

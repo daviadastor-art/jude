@@ -431,7 +431,7 @@ def build_withdraw_approved_details(tx):
     code = get_withdraw_transfer_code(tx)
     commission_percent = float(bot_settings.get('withdraw_commission') or 0)
 
-    if tx.get('payment_method') in ['sham_usd', 'usdt_trc', 'usdt_bep']:
+    if tx.get('payment_method') in ['sham_usd', 'wish_usd', 'usdt_trc', 'usdt_bep']:
         usd_sell_rate = float(bot_settings.get('usd_sell_rate') or 0)
         gross = (amount_syp / usd_sell_rate) if usd_sell_rate > 0 else 0
         commission = gross * (commission_percent / 100.0)
@@ -1759,13 +1759,26 @@ async def approve_withdraw_callback(callback: CallbackQuery):
         final_text,
         parse_mode="HTML"
     )
+    is_wish_money = str(tx.get('payment_method') or '').lower() == 'wish_usd'
+    payout_text = (
+        f"• المبلغ المحوّل: <code>{_shamcash_withdraw_amount_label(tx)}</code>\n"
+        f"• المستلم: <code>{html.escape(str(tx.get('withdraw_recipient') or get_withdraw_recipient(tx)))}</code>"
+        if is_wish_money and tx.get('withdraw_net_amount')
+        else f"• المبلغ: <code>{int(float(tx['amount'])):,} SYP</code>"
+    )
+    log_payout_text = (
+        f"💸 الصافي المحوّل: <code>{_shamcash_withdraw_amount_label(tx)}</code>\n"
+        f"📲 المستلم: <code>{html.escape(str(tx.get('withdraw_recipient') or get_withdraw_recipient(tx)))}</code>"
+        if is_wish_money and tx.get('withdraw_net_amount')
+        else f"🪙 المبلغ: <code>{int(float(tx['amount'])):,} SYP</code>"
+    )
     await _send_with_retry(
         notify_user_about_transaction(
             callback.bot,
             tx,
-            f"✅ <b>تمت عملية السحب بنجاح</b>\n\n"
+            f"✅ <b>تمت عملية السحب بنجاح بعد تأكيد التحويل اليدوي</b>\n\n"
             f"• رقم الطلب: <code>#{tx_id}</code>\n"
-            f"• المبلغ: <code>{int(float(tx['amount'])):,} SYP</code>"
+            f"{payout_text}"
         ),
         label="notify_user(withdraw approve)"
     )
@@ -1775,7 +1788,7 @@ async def approve_withdraw_callback(callback: CallbackQuery):
             f"✔️ <b>تم قبول طلب السحب</b>\n\n"
             f"📍 الطلب: <code>#{tx_id}</code>\n"
             f"🧑‍💼 المستخدم: <code>{tx['user_telegram_id']}</code>\n"
-            f"🪙 المبلغ: <code>{int(float(tx['amount'])):,} SYP</code>"
+            f"{log_payout_text}"
         ),
         label="send_log(withdraw approve)"
     )

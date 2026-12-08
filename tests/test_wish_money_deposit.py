@@ -206,5 +206,216 @@ class WishMoneyDepositFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("الصورة غير واضحة", notify_rejection.await_args.args[2])
 
 
+class WishMoneyWithdrawalFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_usd_withdrawal_menu_uses_the_same_wish_custom_emoji(self):
+        callback = SimpleNamespace(
+            data="wit_curr_usd",
+            message=SimpleNamespace(edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        state = SimpleNamespace(update_data=AsyncMock(), set_state=AsyncMock())
+        await menu.process_withdraw_currency(callback, state)
+        buttons = [
+            button
+            for row in callback.message.edit_text.await_args.kwargs["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        wish = next(button for button in buttons if button.callback_data == "wit_gate_wish_usd")
+        self.assertEqual(wish.icon_custom_emoji_id, WISH_EMOJI_ID)
+
+    async def test_user_without_previous_usd_deposit_can_choose_wish_from_syp_balance(self):
+        target = SimpleNamespace(answer=AsyncMock())
+        state = SimpleNamespace(update_data=AsyncMock(), set_state=AsyncMock())
+        with (
+            patch.object(menu, "_ensure_service_gate", new=AsyncMock(return_value=True)),
+            patch.object(menu.repo, "get_user", return_value={"bot_balance": 100000, "player_id": "player-1"}),
+            patch.object(menu, "safe_balance", return_value=100000),
+            patch.object(menu, "has_pending_transaction", return_value=False),
+            patch.object(menu, "has_usd_deposits_approved", return_value=False),
+        ):
+            self.assertTrue(await menu.start_withdraw_flow(target, 501, state))
+        buttons = [
+            button
+            for row in target.answer.await_args.kwargs["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        self.assertIn("wit_gate_wish_usd", [button.callback_data for button in buttons])
+
+    async def test_wish_withdrawal_sets_usd_and_prompts_for_account(self):
+        callback = SimpleNamespace(
+            data="wit_gate_wish_usd",
+            message=SimpleNamespace(edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        state = SimpleNamespace(update_data=AsyncMock(), set_state=AsyncMock())
+        await menu.process_withdraw_gateway(callback, state)
+        state.update_data.assert_awaited_once_with(
+            withdraw_gateway="wish_usd", withdraw_currency="usd"
+        )
+        self.assertIn("Wish Money", callback.message.edit_text.await_args.args[0])
+
+    async def test_wish_recipient_validation_rejects_short_or_empty_ids(self):
+        self.assertFalse(menu.validate_recipient_by_gateway("wish_usd", "123")[0])
+        self.assertTrue(menu.validate_recipient_by_gateway("wish_usd", "wish-account-123")[0])
+
+    async def test_usd_withdrawal_uses_sell_rate_and_decimal_cent_rounding(self):
+        message = SimpleNamespace(
+            text="30000",
+            from_user=SimpleNamespace(id=501, username="wish_user", first_name="Wish"),
+            answer=AsyncMock(),
+        )
+        state = SimpleNamespace(
+            get_data=AsyncMock(return_value={
+                "withdraw_currency": "usd",
+                "withdraw_gateway": "wish_usd",
+                "withdraw_recipient": "wish-account-123",
+            }),
+            update_data=AsyncMock(),
+            set_state=AsyncMock(),
+        )
+        with (
+            patch.object(menu.repo, "get_user", return_value={"bot_balance": 100000}),
+            patch.object(menu.repo, "get_bot_settings", return_value={
+                "usd_sell_rate": "30000", "withdraw_commission": "10"
+            }),
+            patch.object(menu.repo, "has_user_wheel_first_withdraw_commission", return_value=False),
+            patch.object(menu.repo, "get_user_wheel_withdraw_commission", return_value=10),
+            patch.object(menu, "safe_balance", return_value=100000),
+            patch.object(menu, "_get_min_withdraw_syp", return_value=1),
+            patch.object(menu, "_get_min_withdraw_usd", return_value=0),
+        ):
+            await menu.process_withdraw_amount(message, state)
+
+        saved = state.update_data.await_args.kwargs
+        self.assertEqual(saved["gross_label"], "1.00 USD")
+        self.assertEqual(saved["commission_label"], "0.10 USD")
+        self.assertEqual(saved["net_value"], 0.9)
+        self.assertEqual(saved["exchange_rate"], "30000")
+        self.assertIn("1 USD = 30,000.00 ل.س جديدة", message.answer.await_args.args[0])
+
+    async def test_admin_withdrawal_message_contains_full_wish_usd_breakdown(self):
+        text = menu.format_withdraw_admin_message(
+            tx_id=601,
+            telegram_id=501,
+            username="wish_user",
+            entered_syp=30000,
+            gateway="wish_usd",
+            recipient="wish-account-123",
+            gross_label="1.00 USD",
+            commission_label="0.10 USD",
+            net_label="0.90 USD",
+            user_balance_before=70000,
+            exchange_rate="30000",
+        )
+        for expected in (
+            "Wish Money",
+            "1 USD = 30,000.00 ل.س جديدة",
+            "30,000 ل.س جديدة",
+            "1.00 USD",
+            "0.10 USD",
+            "0.90 USD",
+            "wish-account-123",
+            "يتطلب تأكيد التحويل اليدوي",
+        ):
+            self.assertIn(expected, text)
+
+    async def test_atomic_withdrawal_persists_wish_usd_payout_data_without_api_transfer_state(self):
+        class Cursor:
+            def __init__(self):
+                self.rows = [(50000,), None, (20000,), (88,)]
+                self.queries = []
+
+            def execute(self, query, params=None):
+                self.queries.append((query, params))
+
+            def fetchone(self):
+                return self.rows.pop(0)
+
+            def close(self):
+                pass
+
+        class Connection:
+            def __init__(self, cursor):
+                self._cursor = cursor
+                self.committed = False
+
+            def cursor(self):
+                return self._cursor
+
+            def commit(self):
+                self.committed = True
+
+            def rollback(self):
+                pass
+
+        cursor = Cursor()
+        connection = Connection(cursor)
+        with (
+            patch.object(repo.DatabaseManager, "get_connection", return_value=connection),
+            patch.object(repo.DatabaseManager, "put_connection"),
+        ):
+            result = repo.create_withdraw_transaction_atomic(
+                telegram_id="501",
+                amount=30000,
+                payment_method="wish_usd",
+                transfer_number="Code: JUDE-W-TEST | Recipient: wish-account-123",
+                withdraw_recipient="wish-account-123",
+                withdraw_net_amount=0.90,
+                withdraw_currency="USD",
+            )
+        self.assertTrue(result["success"])
+        self.assertTrue(connection.committed)
+        insert_params = cursor.queries[-1][1]
+        self.assertEqual(insert_params[4], "wish-account-123")
+        self.assertEqual(str(insert_params[5]), "0.9")
+        self.assertEqual(insert_params[6], "USD")
+        self.assertIsNone(insert_params[7])
+        self.assertEqual(insert_params[8], "not_applicable")
+
+    async def test_admin_manual_approval_reports_usd_and_never_calls_payout_api(self):
+        tx = {
+            "id": 88,
+            "type": "withdraw_bot",
+            "payment_method": "wish_usd",
+            "status": "pending",
+            "amount": 30000,
+            "withdraw_net_amount": 0.90,
+            "withdraw_currency": "USD",
+            "withdraw_recipient": "wish-account-123",
+            "user_telegram_id": "501",
+            "transfer_number": "Code: JUDE-W-TEST | Recipient: wish-account-123",
+        }
+        callback = SimpleNamespace(
+            data="approve_withdraw_88",
+            from_user=SimpleNamespace(id=900),
+            message=SimpleNamespace(html_text="Wish Money request"),
+            bot=object(),
+        )
+
+        async def consume(operation, label):
+            return await operation
+
+        with (
+            patch.object(admin, "ensure_admin_callback", new=AsyncMock(return_value=True)),
+            patch.object(admin.repo, "get_transaction_by_id", return_value=tx),
+            patch.object(admin.repo, "update_transaction_status") as update_status,
+            patch.object(admin, "safe_answer_callback", new=AsyncMock()),
+            patch.object(admin, "safe_edit_status_message", new=AsyncMock()),
+            patch.object(admin, "notify_user_about_transaction", new=AsyncMock()) as notify_user,
+            patch.object(admin, "send_log_message", new=AsyncMock()) as send_log,
+            patch.object(admin, "_send_with_retry", new=AsyncMock(side_effect=consume)),
+            patch.object(admin, "transfer_shamcash") as transfer_api,
+        ):
+            await admin.approve_withdraw_callback(callback)
+
+        update_status.assert_called_once_with(88, "approved", reviewed_by=900)
+        transfer_api.assert_not_called()
+        user_text = notify_user.await_args.args[2]
+        self.assertIn("0.90 USD", user_text)
+        self.assertIn("wish-account-123", user_text)
+        log_text = send_log.await_args.args[1]
+        self.assertIn("0.90 USD", log_text)
+
+
 if __name__ == "__main__":
     unittest.main()
