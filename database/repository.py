@@ -1604,6 +1604,46 @@ def get_transaction_by_id(tx_id):
     return DatabaseManager.execute_query_dict(query, (tx_id,), fetch='one')
 
 
+def claim_withdraw_preliminary_notification(tx_id):
+    """Atomically claim the one-time preliminary notice without changing financial state."""
+    row = DatabaseManager.execute_query_dict(
+        """UPDATE transactions
+              SET withdraw_preliminary_notified_at = CURRENT_TIMESTAMP
+            WHERE id = %s AND type = 'withdraw_bot' AND status = 'pending'
+              AND withdraw_preliminary_notified_at IS NULL
+            RETURNING *""",
+        (int(tx_id),), fetch='one',
+    )
+    if row:
+        return {'success': True, 'transaction': row}
+    tx = get_transaction_by_id(int(tx_id))
+    if not tx or tx.get('type') != 'withdraw_bot' or tx.get('status') != 'pending':
+        return {'success': False, 'reason': 'not_pending'}
+    return {'success': False, 'reason': 'already_notified'}
+
+
+def reset_withdraw_preliminary_notification(tx_id):
+    """Allow retry only if sending the user notice failed and the request remains pending."""
+    return DatabaseManager.execute_query(
+        """UPDATE transactions SET withdraw_preliminary_notified_at = NULL
+             WHERE id = %s AND type = 'withdraw_bot' AND status = 'pending'""",
+        (int(tx_id),),
+    )
+
+
+def get_withdraw_admin_summary(telegram_id):
+    row = DatabaseManager.execute_query_dict(
+        """SELECT
+             COUNT(*) FILTER (WHERE type ILIKE 'deposit%%' AND status = 'approved') AS deposits_count,
+             COALESCE(SUM(amount) FILTER (WHERE type ILIKE 'deposit%%' AND status = 'approved'), 0) AS deposits_total,
+             COALESCE(SUM(amount) FILTER (WHERE type = 'withdraw_bot' AND status = 'approved'), 0) AS withdrawals_total,
+             COUNT(*) FILTER (WHERE type = 'withdraw_bot' AND status = 'approved') AS paid_withdrawals_count
+           FROM transactions WHERE user_telegram_id = %s""",
+        (str(telegram_id),), fetch='one',
+    ) or {}
+    return row
+
+
 def get_oxapay_transaction_by_ref(track_id=None, order_id=None):
     """Find an OxaPay deposit by either provider reference."""
     track_id = str(track_id or '').strip()

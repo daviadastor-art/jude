@@ -203,6 +203,8 @@ class AdminStates(StatesGroup):
     setting_balance = State()
     user_amount = State()
     user_message = State()
+    withdraw_user_message = State()
+    withdraw_internal_note = State()
     # 📣 البث الجماعي من أزرار الأدمن
     broadcast_title = State()
     broadcast_message = State()
@@ -1390,7 +1392,7 @@ async def transfer_withdraw_callback(callback: CallbackQuery):
                 notify_user_about_transaction(
                     callback.bot,
                     tx,
-                    "✅ <b>تم تحويل طلب السحب إلى حساب Sham Cash الذي أدخلته</b>\n\n"
+                    "✅ <b>تمت عملية السحب بنجاح إلى حساب Sham Cash الذي أدخلته</b>\n\n"
                     f"• رقم الطلب: <code>#{tx_id}</code>\n"
                     f"• المبلغ المحوّل: <code>{_shamcash_withdraw_amount_label(tx)}</code>",
                 ),
@@ -1522,6 +1524,145 @@ async def manual_confirm_uncertain_withdraw_callback(callback: CallbackQuery):
     await safe_answer_callback(callback, "تم تسجيل التأكيد اليدوي.")
 
 
+@router.callback_query(F.data.startswith("preapprove_withdraw_"))
+async def preapprove_withdraw_callback(callback: CallbackQuery):
+    """Notify the player of preliminary acceptance only; never moves money or edits request controls."""
+    if not await ensure_admin_callback(callback):
+        return
+    try:
+        tx_id = int(callback.data.rsplit("_", 1)[1])
+    except (ValueError, IndexError):
+        await safe_answer_callback(callback, "رقم الطلب غير صحيح.", show_alert=True)
+        return
+
+    result = await asyncio.to_thread(repo.claim_withdraw_preliminary_notification, tx_id)
+    if not result.get('success'):
+        text = "سبق إرسال إشعار القبول المبدئي." if result.get('reason') == 'already_notified' else "الطلب غير معلّق أو غير موجود."
+        await safe_answer_callback(callback, text, show_alert=True)
+        return
+
+    tx = result['transaction']
+    try:
+        await callback.bot.send_message(
+            chat_id=tx['user_telegram_id'],
+            text=(f"👍 <b>تمت الموافقة مبدئياً على طلب السحب #{tx_id}</b>\n\n"
+                  "يجري تجهيز الطلب ومعالجته الآن من قبل الإدارة. هذا إشعار مبدئي فقط؛ لم يتم تنفيذ التحويل بعد، "
+                  "وسنرسل لك إشعاراً فور اكتمال عملية السحب."),
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        await asyncio.to_thread(repo.reset_withdraw_preliminary_notification, tx_id)
+        logger.warning("Failed to send preliminary withdrawal notice for %s: %s", tx_id, exc)
+        await safe_answer_callback(callback, "تعذّر إرسال الإشعار للمستخدم؛ أُتيح إعادة المحاولة.", show_alert=True)
+        return
+    await safe_answer_callback(callback, "تم إرسال القبول المبدئي؛ لم يحدث تحويل وبقيت أزرار الطلب كما هي.")
+
+
+@router.callback_query(F.data.startswith("processing_withdraw_"))
+async def processing_withdraw_callback(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    try:
+        tx_id = int(callback.data.rsplit("_", 1)[1])
+    except (ValueError, IndexError):
+        await safe_answer_callback(callback, "رقم الطلب غير صحيح.", show_alert=True)
+        return
+    tx = await asyncio.to_thread(repo.get_transaction_by_id, tx_id)
+    if not tx or tx.get('status') != 'pending':
+        await safe_answer_callback(callback, "الطلب غير معلّق أو تمت مراجعته.", show_alert=True)
+        return
+    try:
+        await callback.bot.send_message(
+            chat_id=tx['user_telegram_id'],
+            text=f"⏳ <b>طلب السحب #{tx_id} قيد التجهيز والتنفيذ من قبل الإدارة.</b>\nلم يتم تأكيد اكتمال التحويل بعد.",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        logger.warning("Failed to send withdrawal processing notice for %s: %s", tx_id, exc)
+        await safe_answer_callback(callback, "تعذّر إرسال الإشعار للمستخدم.", show_alert=True)
+        return
+    await safe_answer_callback(callback, "أُرسل إشعار قيد التجهيز؛ لم يتغير الرصيد وبقيت الأزرار.")
+
+
+@router.callback_query(F.data.startswith("withdraw_message_"))
+async def withdraw_message_callback(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    try:
+        tx_id = int(callback.data.rsplit("_", 1)[1])
+    except (ValueError, IndexError):
+        await safe_answer_callback(callback, "رقم الطلب غير صحيح.", show_alert=True)
+        return
+    tx = await asyncio.to_thread(repo.get_transaction_by_id, tx_id)
+    if not tx or tx.get('status') != 'pending':
+        await safe_answer_callback(callback, "الطلب غير معلّق أو غير موجود.", show_alert=True)
+        return
+    await state.update_data(target_user_id=str(tx['user_telegram_id']), withdrawal_tx_id=tx_id)
+    await state.set_state(AdminStates.withdraw_user_message)
+    await callback.message.answer(f"✉️ <b>اكتب الرسالة التي تريد إرسالها لمستخدم طلب السحب #{tx_id}:</b>", parse_mode="HTML")
+    await safe_answer_callback(callback)
+
+
+@router.message(AdminStates.withdraw_user_message)
+async def withdraw_user_message_input(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    data = await state.get_data()
+    text = (message.text or '').strip()
+    if not text or len(text) > 3500:
+        await message.answer("⚠️ الرسالة فارغة أو أطول من الحد المسموح.")
+        return
+    try:
+        await message.bot.send_message(
+            chat_id=data['target_user_id'],
+            text=f"📨 <b>رسالة من الإدارة بخصوص طلب السحب #{data['withdrawal_tx_id']}</b>\n\n{html.escape(text)}",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        logger.warning("Could not send withdrawal admin message: %s", exc)
+        await message.answer("تعذّر إرسال الرسالة للمستخدم؛ ربما حظر البوت.")
+        await state.clear()
+        return
+    await message.answer("✅ أُرسلت الرسالة للمستخدم؛ طلب السحب وأزراره لم تتغير.")
+    await state.clear()
+
+
+@router.callback_query(F.data.startswith("withdraw_note_"))
+async def withdraw_note_callback(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    try:
+        tx_id = int(callback.data.rsplit("_", 1)[1])
+    except (ValueError, IndexError):
+        await safe_answer_callback(callback, "رقم الطلب غير صحيح.", show_alert=True)
+        return
+    tx = await asyncio.to_thread(repo.get_transaction_by_id, tx_id)
+    if not tx or tx.get('status') != 'pending':
+        await safe_answer_callback(callback, "الطلب غير معلّق أو غير موجود.", show_alert=True)
+        return
+    await state.update_data(withdrawal_tx_id=tx_id)
+    await state.set_state(AdminStates.withdraw_internal_note)
+    await callback.message.answer(f"📝 <b>اكتب الملاحظة الداخلية لطلب السحب #{tx_id}:</b> ستظهر في هذه المجموعة فقط.", parse_mode="HTML")
+    await safe_answer_callback(callback)
+
+
+@router.message(AdminStates.withdraw_internal_note)
+async def withdraw_internal_note_input(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    data = await state.get_data()
+    note = (message.text or '').strip()
+    if not note or len(note) > 3500:
+        await message.answer("⚠️ الملاحظة فارغة أو طويلة جداً.")
+        return
+    tx_id = data.get('withdrawal_tx_id')
+    await message.answer(
+        f"📝 <b>ملاحظة داخلية — طلب السحب #{tx_id}</b>\n{html.escape(note)}\n👤 أضافها المشرف <code>{message.from_user.id}</code>",
+        parse_mode="HTML",
+    )
+    await state.clear()
+
+
 @router.callback_query(F.data.startswith("manual_approve_withdraw_"))
 async def manual_approve_shamcash_withdraw_callback(callback: CallbackQuery):
     if not await ensure_admin_callback(callback):
@@ -1565,7 +1706,7 @@ async def manual_approve_shamcash_withdraw_callback(callback: CallbackQuery):
         notify_user_about_transaction(
             callback.bot,
             tx,
-            "✅ <b>تم تنفيذ طلب السحب يدوياً عبر Sham Cash</b>\n\n"
+            "✅ <b>تمت عملية السحب بنجاح بعد تأكيد التحويل اليدوي عبر Sham Cash</b>\n\n"
             f"• رقم الطلب: <code>#{tx_id}</code>\n"
             f"• المبلغ: <code>{amount_label}</code>",
         ),
@@ -1622,7 +1763,7 @@ async def approve_withdraw_callback(callback: CallbackQuery):
         notify_user_about_transaction(
             callback.bot,
             tx,
-            f"✅ <b>تمت الموافقة على طلب السحب</b>\n\n"
+            f"✅ <b>تمت عملية السحب بنجاح</b>\n\n"
             f"• رقم الطلب: <code>#{tx_id}</code>\n"
             f"• المبلغ: <code>{int(float(tx['amount'])):,} SYP</code>"
         ),

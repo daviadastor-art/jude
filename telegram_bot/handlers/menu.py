@@ -621,33 +621,50 @@ def _user_auto_verification_note(result):
     return f"تعذّر التحقق آلياً: {reason_text} طلبك قيد المراجعة اليدوية."
 
 
-def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gateway, recipient, gross_label, commission_label, net_label, user_balance_before, player_id=None, ichancy_username=None):
+def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gateway, recipient, gross_label, commission_label, net_label, user_balance_before, player_id=None, ichancy_username=None, display_name=None, summary=None, bonus_balance=0, request_time=None):
     username_text = html.escape(f"@{username}" if username else "بدون معرف")
+    name_text = html.escape(str(display_name or 'غير متوفر'))
     gateway_labels = {
-        'syriatel': 'سيريتل كاش',
-        'sham_syp': 'شام كاش (ليرة)', 'sham_usd': 'شام كاش (دولار)',
+        'syriatel': 'سيريتل كاش • سوري',
+        'sham_syp': 'شام كاش • سوري', 'sham_usd': 'شام كاش • دولار',
         'usdt_polygon': 'USDT Polygon', 'usdt_trc': 'USDT TRC20', 'usdt_bep': 'USDT BEP20',
     }
     gateway_name = gateway_labels.get(gateway, gateway.upper())
+    summary = summary or {}
+    request_time = request_time or datetime.now().strftime('%Y-%m-%d %H:%M')
     msg = (
-        "🚧 <b>طلب سحب جديد</b>\n\n"
-        f"🔖 <b>رقم الطلب:</b> <code>#{tx_id}</code>\n"
-        f"🧑‍💼 <b>المستخدم:</b> {username_text}\n"
-        f"💬 <b>Telegram ID:</b> <code>{telegram_id}</code>\n"
+        f"📤 <b>طلب سحب #{tx_id} — ⏳ بانتظار موافقة الإدارة</b>\n"
+        "عند الموافقة اليدوية يُسجَّل التحويل بعد تنفيذه من الإدارة؛ والتحويل الآلي متاح فقط للوسائل المدعومة.\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"👤 <b>اللاعب:</b> {name_text} • {username_text}\n"
+        f"🔢 <b>معرّفه:</b> {html.escape(str(player_id or 'غير متوفر'))} • <b>آيدي:</b> <code>{telegram_id}</code>\n"
     )
     if ichancy_username:
-        msg += f"🕹️ <b>اسم اللاعب (iChancy):</b> <code>{ichancy_username}</code>\n"
-    if player_id:
-        msg += f"🗝️ <b>Player ID:</b> <code>{player_id}</code>\n"
+        msg += f"🎮 <b>حساب iChancy:</b> <code>{html.escape(str(ichancy_username))}</code>\n"
     msg += (
-        f"💳 <b>الوسيلة:</b> <code>{gateway_name}</code>\n"
-        f"📲 <b>المستلم:</b> <code>{html.escape(str(recipient))}</code>\n"
-        f"🪙 <b>المبلغ المخصوم:</b> {_fmt_syp_dual(entered_syp)}\n"
-        f"📈 <b>القيمة قبل العمولة:</b> <code>{gross_label}</code>\n"
-        f"🏷️ <b>العمولة:</b> <code>{commission_label}</code>\n"
-        f"🧧 <b>الصافي:</b> <code>{net_label}</code>\n"
-        f"🔷 <b>رصيد المستخدم قبل الطلب:</b> {_fmt_syp_dual(user_balance_before)}\n\n"
-        f"📬 <b>أرسل للمستخدم:</b> <code>{net_label}</code> عبر {gateway_name}"
+        "━━━━━━━━━━━━━━━\n"
+        f"💵 <b>المبلغ المخصوم:</b> {_fmt_syp_dual(entered_syp)} (العمولة {html.escape(str(commission_label))})\n"
+        f"📈 <b>القيمة قبل العمولة:</b> <code>{html.escape(str(gross_label))}</code>\n"
+        f"💸 <b>المطلوب تحويله:</b> <code>{html.escape(str(net_label))}</code>\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"🏦 <b>الطريقة:</b> {html.escape(gateway_name)}\n"
+        f"📥 <b>إلى:</b> <code>{html.escape(str(recipient))}</code>\n"
+        + ("👤 <b>صاحب الحساب في ShamCash:</b> غير محفوظ ضمن بيانات البوت الحالية\n" if gateway in {'sham_syp', 'sham_usd'} else "")
+        +
+        "━━━━━━━━━━━━━━━\n"
+        f"💰 <b>رصيده المتاح بعد الحجز:</b> {_fmt_syp_dual(user_balance_before)}\n"
+        f"📊 <b>إيداعات مقبولة:</b> {int(summary.get('deposits_count') or 0)} • <b>إجمالي الإيداعات:</b> {int(float(summary.get('deposits_total') or 0)):,} ل.س\n"
+        f"• <b>إجمالي السحوبات المدفوعة:</b> {int(float(summary.get('withdrawals_total') or 0)):,} ل.س • عددها: {int(summary.get('paid_withdrawals_count') or 0)}\n"
+        f"🎁 <b>رصيد مكافآت اللعب الحالي:</b> {int(bonus_balance or 0):,} ل.س (ليس إجمالي المكافآت التاريخي; لا يوجد بونص مُفعّل إذا كان الرصيد صفراً)\n"
+        f"⚡ <b>التحويل الآلي:</b> {'متاح عبر شام كاش فقط' if gateway in {'sham_syp', 'sham_usd'} else 'غير متاح لهذه الوسيلة؛ يتطلب تأكيد التحويل اليدوي'}\n"
+        f"🕒 <b>وقت الطلب:</b> <code>{html.escape(str(request_time))}</code>\n"
+        "━━━━━━━━━━━━━━━\n"
+        "ℹ️ <b>وظائف الأزرار</b>\n"
+        "• موافق (سحب أوتو): يحوّل عبر API عند دعم شام كاش.\n"
+        "• موافق (سحب يدوي): يُستخدم بعد أن يحوّل المشرف المبلغ بنفسه.\n"
+        "• قبول مبدئي / قيد التجهيز: إشعار للمستخدم فقط، دون تحويل أو تعديل الرصيد.\n"
+        "• رفض: يطلب سبباً ثم يعيد المبلغ المحجوز وفق المسار الحالي.\n"
+        "• ملاحظة: ملاحظة داخلية في المجموعة. • مراسلة: رسالة مباشرة للمستخدم."
     )
     return msg
 
@@ -2866,6 +2883,10 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
     )
     await callback.message.answer(success_text, reply_markup=get_user_menu_keyboard(callback.from_user.id), parse_mode="HTML")
 
+    withdrawal_tx = await asyncio.to_thread(repo.get_transaction_by_id, tx_id) or {}
+    withdraw_summary = await asyncio.to_thread(repo.get_withdraw_admin_summary, telegram_id)
+    request_created_at = withdrawal_tx.get('created_at')
+    request_time = request_created_at.strftime('%Y-%m-%d %H:%M') if hasattr(request_created_at, 'strftime') else None
     admin_text = format_withdraw_admin_message(
         tx_id=tx_id,
         telegram_id=telegram_id,
@@ -2876,9 +2897,13 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
         gross_label=gross_label,
         commission_label=commission_label,
         net_label=net_label,
-        user_balance_before=user_balance_before,
+        user_balance_before=atomic_result.get('new_balance', 0),
         player_id=user.get('player_id'),
-        ichancy_username=user.get('ichancy_username')
+        ichancy_username=user.get('ichancy_username'),
+        display_name=' '.join(part for part in [getattr(callback.from_user, 'first_name', None), getattr(callback.from_user, 'last_name', None)] if part),
+        summary=withdraw_summary,
+        bonus_balance=user.get('bonus_balance', 0),
+        request_time=request_time,
     )
     copy_wd_label = _fmt_syp_copy_label(entered_syp)
     # 🌟 (Update 5) زر نسخ ذكي ينسخ الصافي بعد العمولة، حسب نوع الوسيلة
@@ -2897,17 +2922,23 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
     if gateway in {'sham_syp', 'sham_usd'}:
         decision_rows = [
             [
-                premium_button(text="✔️ موافق وتحويل", callback_data=f"transfer_withdraw_{tx_id}"),
-                premium_button(text="✅ تم التحويل", callback_data=f"manual_approve_withdraw_{tx_id}"),
+                premium_button(text="✅ موافق (سحب أوتو)", callback_data=f"transfer_withdraw_{tx_id}"),
+                premium_button(text="✅ موافق (سحب يدوي)", callback_data=f"manual_approve_withdraw_{tx_id}"),
             ],
+            [premium_button(text="👍 قبول مبدئي", callback_data=f"preapprove_withdraw_{tx_id}"),
+             premium_button(text="⏳ قيد التجهيز", callback_data=f"processing_withdraw_{tx_id}")],
             [premium_button(text="⛔ رفض", callback_data=f"reject_withdraw_{tx_id}")],
         ]
     else:
-        decision_rows = [[
-            premium_button(text="✔️ تم التحويل", callback_data=f"approve_withdraw_{tx_id}"),
-            premium_button(text="⛔ رفض", callback_data=f"reject_withdraw_{tx_id}"),
-        ]]
+        decision_rows = [
+            [premium_button(text="✅ تم التحويل يدوياً", callback_data=f"approve_withdraw_{tx_id}"),
+             premium_button(text="👍 قبول مبدئي", callback_data=f"preapprove_withdraw_{tx_id}")],
+            [premium_button(text="⏳ قيد التجهيز", callback_data=f"processing_withdraw_{tx_id}"),
+             premium_button(text="⛔ رفض", callback_data=f"reject_withdraw_{tx_id}")],
+        ]
     admin_keyboard = InlineKeyboardMarkup(inline_keyboard=decision_rows + [
+        [premium_button(text="📝 ملاحظة", callback_data=f"withdraw_note_{tx_id}"),
+         premium_button(text="✉️ مراسلة", callback_data=f"withdraw_message_{tx_id}")],
         [premium_button(text="🧑‍💼 تفاصيل المستخدم", callback_data=f"user_details_{telegram_id}")],
         [premium_button(text=copy_wd_label, callback_data=copy_wd_data)]
     ])

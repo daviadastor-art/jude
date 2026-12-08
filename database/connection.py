@@ -292,6 +292,7 @@ class DatabaseManager:
             withdraw_idempotency_key UUID,
             withdraw_transfer_state VARCHAR(20) DEFAULT 'not_applicable',
             withdraw_transfer_message TEXT,
+            withdraw_preliminary_notified_at TIMESTAMP WITH TIME ZONE,
             withdraw_transfer_attempts INTEGER DEFAULT 0,
             withdraw_transfer_updated_at TIMESTAMP WITH TIME ZONE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -312,6 +313,7 @@ class DatabaseManager:
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS withdraw_idempotency_key UUID;",
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS withdraw_transfer_state VARCHAR(20) DEFAULT 'not_applicable';",
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS withdraw_transfer_message TEXT;",
+            "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS withdraw_preliminary_notified_at TIMESTAMP WITH TIME ZONE;",
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS withdraw_transfer_attempts INTEGER DEFAULT 0;",
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS withdraw_transfer_updated_at TIMESTAMP WITH TIME ZONE;",
             "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS cashback_amount_syp BIGINT DEFAULT 0;",
