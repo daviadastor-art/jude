@@ -13,10 +13,10 @@ BUTTON_EDITOR_PASSWORD = os.getenv('BUTTON_EDITOR_PASSWORD', '')
 BUTTON_EDITOR_SESSION_SECRET = os.getenv('BUTTON_EDITOR_SESSION_SECRET', '')
 
 # Telegram destinations accept either groups or channels (Telegram chat IDs).
-# *_CHANNEL_ID names remain as backward-compatible fallbacks for existing deployments.
+# All new withdrawal requests, regardless of payout method, go to this moderator group.
 DEPOSIT_GROUP_ID = os.getenv('DEPOSIT_GROUP_ID') or os.getenv('DEPOSIT_CHANNEL_ID')
 DEPOSIT_CHANNEL_ID = DEPOSIT_GROUP_ID
-WITHDRAWAL_GROUP_ID = os.getenv('WITHDRAWAL_GROUP_ID') or os.getenv('WITHDRAWAL_CHANNEL_ID')
+WITHDRAWAL_GROUP_ID = '-1005771542441'
 WITHDRAWAL_CHANNEL_ID = WITHDRAWAL_GROUP_ID
 
 # 🆕 وجهة السجلات؛ يمكن أن تكون مجموعة أو قناة.
