@@ -55,6 +55,7 @@ import database.repository as repo
 from neon_metrics import get_neon_metrics
 from render_metrics import get_render_metrics
 from integrations import oxapay
+from integrations.syriatel_cash import get_shamcash_balance, get_syriatel_cash_balance
 from integrations.sptoday import SPtodayRateError
 from telegram_bot.exchange_rates import refresh_usd_rates_from_sptoday
 from telegram_bot.game_logs import format_game_daily_report, send_game_log_message
@@ -391,39 +392,70 @@ async def check_agent_balance_and_alert(bot: Bot):
     """فحص رصيد الكاشيرة وإرسال تنبيه إذا كان منخفضاً."""
     try:
         bot_settings = await asyncio.to_thread(repo.get_bot_settings)
-        agent_balance = int(bot_settings.get('agent_balance', 0))
-        threshold = int(bot_settings.get('agent_balance_alert_threshold') or getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000))
+        agent_balance = Decimal(str(bot_settings.get('agent_balance') if bot_settings.get('agent_balance') is not None else 0))
+        ichancy_threshold = Decimal(str(bot_settings.get('agent_balance_alert_threshold') if bot_settings.get('agent_balance_alert_threshold') is not None else getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000)))
+        sham_threshold = Decimal(str(bot_settings.get('shamcash_balance_alert_threshold') if bot_settings.get('shamcash_balance_alert_threshold') is not None else 5000))
+        syriatel_threshold = Decimal(str(bot_settings.get('syriatel_balance_alert_threshold') if bot_settings.get('syriatel_balance_alert_threshold') is not None else 5000))
 
-        if agent_balance < threshold:
-            admin_ids = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
+        sham_route, syriatel_route = await asyncio.gather(
+            asyncio.to_thread(repo.get_payment_address, 'sham_syp'),
+            asyncio.to_thread(repo.get_payment_address, 'syriatel'),
+        )
+        sham_result, syriatel_result = await asyncio.gather(
+            get_shamcash_balance(sham_route or None, currency='SYP'),
+            get_syriatel_cash_balance(getattr(settings, 'SYRIATEL_API_QUERY', None) or syriatel_route or None),
+            return_exceptions=True,
+        )
+        if isinstance(sham_result, Exception):
+            logger.warning("ShamCash balance lookup failed: %s", type(sham_result).__name__)
+            sham_result = {"ok": False, "reason": "request_error"}
+        if isinstance(syriatel_result, Exception):
+            logger.warning("Syriatel balance lookup failed: %s", type(syriatel_result).__name__)
+            syriatel_result = {"ok": False, "reason": "request_error"}
 
-            alert_text = (
-                "🚧 <b>تنبيه: رصيد الكاشيرة منخفض</b>\n\n"
-                "الرصيد الحالي دون الحدّ المحدد، وقد يؤثر ذلك على استمرارية العمليات.\n\n"
-                f"• 🪙 الرصيد الحالي: <code>{agent_balance:,} ل.س جديدة</code>\n"
-                f"• 📉 الحد الأدنى: <code>{threshold:,} ل.س جديدة</code>\n"
-                f"• 🚧 مقدار النقص: <code>{threshold - agent_balance:,} ل.س جديدة</code>\n"
-                f"• ⏰ الوقت: <code>{datetime.now().strftime('%Y-%m-%d %H:%M')}</code>\n\n"
-                "🔆 <b>الإجراء المطلوب</b>\n"
-                "• يرجى شحن رصيد الكاشيرة لضمان استمرارية العمليات."
-            )
+        sham_balance = Decimal(str(sham_result['balance'])) if sham_result.get('ok') else None
+        syriatel_balance = Decimal(str(syriatel_result['balance'])) if syriatel_result.get('ok') else None
+        if sham_balance is None:
+            logger.info("ShamCash balance unavailable: %s", sham_result.get('reason', 'unknown'))
+        if syriatel_balance is None:
+            logger.info("Syriatel balance unavailable: %s", syriatel_result.get('reason', 'unknown'))
 
-            # 🌟 إرسال إلى قناة السجلات
-            log_channel_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
-            if log_channel_id:
-                try:
-                    await bot.send_message(chat_id=log_channel_id, text=alert_text, parse_mode="HTML")
-                    logger.info("✔️ Agent balance low alert sent to log channel")
-                except Exception as e:
-                    logger.warning(f"Failed to send agent balance low alert to log channel: {e}")
+        def format_wallet_balance(value):
+            if value == value.to_integral_value():
+                return f"{value:,.0f}"
+            return f"{value:,.2f}"
 
-            # إرسال إلى المشرفين
-            for admin_id in admin_ids:
-                try:
-                    await bot.send_message(chat_id=admin_id, text=alert_text, parse_mode="HTML")
-                    logger.warning(f"🚧 Agent balance alert sent to admin {admin_id}: {agent_balance:,} ل.س جديدة")
-                except Exception as e:
-                    logger.warning(f"Failed to send agent balance alert to {admin_id}: {e}")
+        low_balances = []
+        if agent_balance < ichancy_threshold:
+            low_balances.append(f"• رصيد وكيل iChancy: {format_wallet_balance(agent_balance)} (الحد الأدنى {format_wallet_balance(ichancy_threshold)})")
+        if sham_balance is not None and sham_balance < sham_threshold:
+            low_balances.append(f"• رصيد شام كاش: {format_wallet_balance(sham_balance)} (الحد الأدنى {format_wallet_balance(sham_threshold)})")
+        if syriatel_balance is not None and syriatel_balance < syriatel_threshold:
+            low_balances.append(f"• رصيد سيريتيل كاش: {format_wallet_balance(syriatel_balance)} (الحد الأدنى {format_wallet_balance(syriatel_threshold)})")
+        if not low_balances:
+            return False
+
+        agent_wallet_line = f"🎰 iChancy: {format_wallet_balance(agent_balance)}"
+        texas_balance = getattr(ichancy_api_client, 'texas_agent_balance', None)
+        texas_wallet_line = f"🎴 Texas: {format_wallet_balance(Decimal(str(texas_balance)))}" if texas_balance is not None else "🎴 Texas: غير متاح"
+        alert_text = (
+            "🪫 <b>رصيد منخفض عند الكاشير</b>\n"
+            + "\n".join(low_balances)
+            + "\n\n💼 <b>أرصدة الوكلاء الآن</b>\n"
+            + f"{agent_wallet_line}\n{texas_wallet_line}\n"
+            + "عبّئ الرصيد حتى لا تتأخر عمليات اللاعبين."
+        )
+
+        # تنبيه السيولة يُرسل إلى مجموعة العمليات فقط، ولا يُرسل للمشرفين على الخاص.
+        log_channel_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
+        if log_channel_id:
+            try:
+                await bot.send_message(chat_id=log_channel_id, text=alert_text, parse_mode="HTML")
+                logger.info("✔️ Low liquidity alert sent to operations group")
+                return True
+            except Exception as e:
+                logger.warning(f"Failed to send liquidity alert to operations group: {e}")
+        return False
 
     except Exception as e:
         logger.error(f"⛔ Agent balance check error: {e}", exc_info=True)
@@ -781,7 +813,6 @@ async def check_agent_balance_periodic(bot: Bot):
     try:
         bot_settings = await asyncio.to_thread(repo.get_bot_settings)
         current_balance = int(bot_settings.get('agent_balance', 0))
-        threshold = int(bot_settings.get('agent_balance_alert_threshold') or getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000))
 
         # 🌟 فحص تغيّر الرصيد (زيادة)
         if last_agent_balance_value is not None and current_balance > last_agent_balance_value:
@@ -796,13 +827,11 @@ async def check_agent_balance_periodic(bot: Bot):
         # تحديث آخر رصيد معروف
         last_agent_balance_value = current_balance
 
-        # فحص النقص عن الحد الأدنى
-        if current_balance < threshold:
-            # إرسال تنبيه مرة واحدة فقط كل 6 ساعات لتجنب الإزعاج
-            warning_bucket = int(time.time() // 21600)  # 6 ساعات
-            if last_agent_balance_alert_sent != warning_bucket:
+        # فحص أرصدة كل المزودين مرة واحدة فقط كل 6 ساعات عند وجود رصيد منخفض.
+        warning_bucket = int(time.time() // 21600)
+        if last_agent_balance_alert_sent != warning_bucket:
+            if await check_agent_balance_and_alert(bot):
                 last_agent_balance_alert_sent = warning_bucket
-                await check_agent_balance_and_alert(bot)
     except Exception as e:
         logger.warning(f"Periodic agent balance check failed: {e}")
 
@@ -1181,7 +1210,8 @@ def _collect_dashboard_payload_sync():
     # 🌟 (Update 20) رصيد الوكيل من الإعداد المحدَّث خلفياً من الـ watchdog (لا شبكة داخل الطلب).
     # التحديث الحي يدوياً متاح بزر «تحديث السيولة» في لوحة البوت.
     agent_balance_val = int(bot_settings.get('agent_balance', 0))
-    agent_balance_alert = agent_balance_val < int(bot_settings.get('agent_balance_alert_threshold') or getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000))
+    agent_threshold = int(bot_settings.get('agent_balance_alert_threshold') if bot_settings.get('agent_balance_alert_threshold') is not None else getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000))
+    agent_balance_alert = agent_balance_val < agent_threshold
 
     return {
         'total_users': repo.get_total_users_count(),
@@ -1190,7 +1220,7 @@ def _collect_dashboard_payload_sync():
         'approved_volume': repo.get_transactions_volume('approved'),
         'total_bot_balance': _sum_bot_balance_sync(),
         'agent_balance': agent_balance_val,
-        'agent_balance_alert_threshold': int(bot_settings.get('agent_balance_alert_threshold') or getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000)),
+        'agent_balance_alert_threshold': agent_threshold,
         'usd_buy_rate': float(bot_settings['usd_buy_rate']),
         'usd_sell_rate': float(bot_settings['usd_sell_rate']),
         'exchange_rate': int(bot_settings['exchange_rate']),
@@ -1361,7 +1391,9 @@ async def admin_settings_get_handler(request):
             'min_withdraw_usd': int(bot_settings.get('min_withdraw_usd') or 10),
             'syp_version': 'new',
             'referrals_enabled': bool(bot_settings.get('referrals_enabled', True)),
-            'agent_balance_alert_threshold': int(bot_settings.get('agent_balance_alert_threshold') or getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000)),
+            'agent_balance_alert_threshold': int(bot_settings.get('agent_balance_alert_threshold') if bot_settings.get('agent_balance_alert_threshold') is not None else getattr(settings, 'AGENT_BALANCE_ALERT_THRESHOLD', 100000)),
+            'shamcash_balance_alert_threshold': float(bot_settings.get('shamcash_balance_alert_threshold') if bot_settings.get('shamcash_balance_alert_threshold') is not None else 5000),
+            'syriatel_balance_alert_threshold': float(bot_settings.get('syriatel_balance_alert_threshold') if bot_settings.get('syriatel_balance_alert_threshold') is not None else 5000),
             'payment_addresses': await asyncio.to_thread(repo.get_all_payment_addresses),
             'button_links': await asyncio.to_thread(repo.get_all_button_links),
             'service_gates': service_gates,
@@ -1430,10 +1462,20 @@ async def admin_settings_post_handler(request):
             return web.json_response({'ok': True})
 
         if action == 'update_alert_threshold':
-            thresh = int(str(payload.get('agent_balance_alert_threshold', '100000')).replace(',', ''))
-            if thresh < 0:
+            try:
+                thresh = int(str(payload.get('agent_balance_alert_threshold', '100000')).replace(',', ''))
+                sham_thresh = Decimal(str(payload.get('shamcash_balance_alert_threshold', '5000')).replace(',', ''))
+                syriatel_thresh = Decimal(str(payload.get('syriatel_balance_alert_threshold', '5000')).replace(',', ''))
+            except (TypeError, ValueError, ArithmeticError):
+                return web.json_response({'error': 'أدخل حدوداً رقمية صحيحة'}, status=400)
+            if thresh < 0 or not sham_thresh.is_finite() or not syriatel_thresh.is_finite() or sham_thresh < 0 or syriatel_thresh < 0:
                 return web.json_response({'error': 'قيمة غير صالحة'}, status=400)
-            await asyncio.to_thread(repo.update_bot_settings, agent_balance_alert_threshold=thresh)
+            await asyncio.to_thread(
+                repo.update_bot_settings,
+                agent_balance_alert_threshold=thresh,
+                shamcash_balance_alert_threshold=sham_thresh,
+                syriatel_balance_alert_threshold=syriatel_thresh,
+            )
             return web.json_response({'ok': True})
 
         if action == 'update_payment_limits':

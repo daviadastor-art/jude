@@ -53,7 +53,8 @@ def _parse_amount(value):
 
 def _parse_decimal(value):
     try:
-        return Decimal(str(value).replace(",", "").strip())
+        parsed = Decimal(str(value).replace(",", "").strip())
+        return parsed if parsed.is_finite() else None
     except (InvalidOperation, TypeError, ValueError):
         return None
 
@@ -244,6 +245,58 @@ async def _request(params):
             logger.exception("Unexpected API Syria verification error")
             return {"ok": False, "reason": "api_error"}
     return {"ok": False, "reason": "api_error"}
+
+
+async def get_syriatel_cash_balance(gsm=None):
+    """Read the configured Syriatel wallet balance through API SYRIA."""
+    _, configured_account = _api_configured()
+    account = str(gsm or configured_account or "").strip()
+    if not account:
+        return {"ok": False, "reason": "not_configured"}
+    result = await _request({"resource": "syriatel", "action": "balance", "gsm": account})
+    if not result.get("ok"):
+        return result
+    payload = (result.get("data") or {}).get("data") or {}
+    balance = _parse_decimal(payload.get("balance")) if isinstance(payload, dict) else None
+    if balance is None:
+        return {"ok": False, "reason": "invalid_response"}
+    merchant_balance = _parse_decimal(payload.get("merchant_balance")) if payload.get("merchant_balance") is not None else None
+    return {
+        "ok": True,
+        "balance": balance,
+        "merchant_balance": merchant_balance,
+        "account": account,
+    }
+
+
+async def get_shamcash_balance(account_address=None, currency="SYP"):
+    """Read balances for a linked ShamCash account and return the requested currency."""
+    account = str(account_address or getattr(settings, "SHAM_CASH_API_QUERY", "") or "").strip()
+    if not account:
+        return {"ok": False, "reason": "not_configured"}
+    result = await _request({
+        "resource": "shamcash",
+        "action": "balance",
+        "account_address": account,
+    })
+    if not result.get("ok"):
+        return result
+    payload = (result.get("data") or {}).get("data") or {}
+    items = payload.get("balances") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return {"ok": False, "reason": "invalid_response"}
+    balances = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("currency") or "").strip().upper()
+        value = _parse_decimal(item.get("balance"))
+        if code and value is not None:
+            balances[code] = value
+    selected = str(currency or "SYP").strip().upper()
+    if selected not in balances:
+        return {"ok": False, "reason": "currency_not_found"}
+    return {"ok": True, "balance": balances[selected], "balances": balances, "currency": selected, "account": account}
 
 
 async def get_incoming_history(query=None, period="7"):

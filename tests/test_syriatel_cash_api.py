@@ -106,6 +106,56 @@ class SyriatelCashApiTests(unittest.TestCase):
             api._request = original
         self.assertEqual(result["reason"], "not_found")
 
+    def test_reads_syriatel_balance_using_cash_account_query(self):
+        original = api._request
+        calls = []
+
+        async def fake_request(params):
+            calls.append(params)
+            return {"ok": True, "data": {"success": True, "data": {"balance": "8.50"}}}
+
+        api._request = fake_request
+        try:
+            result = asyncio.run(api.get_syriatel_cash_balance("0930000001"))
+        finally:
+            api._request = original
+
+        self.assertEqual(calls, [{"resource": "syriatel", "action": "balance", "gsm": "0930000001"}])
+        self.assertEqual(result["balance"], api.Decimal("8.50"))
+
+    def test_reads_only_syp_shamcash_balance_and_rejects_missing_currency(self):
+        original = api._request
+
+        async def fake_request(params):
+            self.assertEqual(params, {
+                "resource": "shamcash",
+                "action": "balance",
+                "account_address": "sham-address",
+            })
+            return {
+                "ok": True,
+                "data": {
+                    "success": True,
+                    "data": {
+                        "balances": [
+                            {"currency": "USD", "balance": "2.5"},
+                            {"currency": "SYP", "balance": 100},
+                        ]
+                    },
+                },
+            }
+
+        api._request = fake_request
+        try:
+            result = asyncio.run(api.get_shamcash_balance("sham-address", currency="SYP"))
+            missing = asyncio.run(api.get_shamcash_balance("sham-address", currency="EUR"))
+        finally:
+            api._request = original
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["balance"], api.Decimal("100"))
+        self.assertEqual(missing["reason"], "currency_not_found")
+
 
 if __name__ == "__main__":
     unittest.main()

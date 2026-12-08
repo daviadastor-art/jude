@@ -409,7 +409,9 @@ class DatabaseManager:
             usd_rate_auto_updated_at TIMESTAMP WITH TIME ZONE,
             usd_rate_auto_last_attempt_at TIMESTAMP WITH TIME ZONE,
             usd_rate_auto_source_updated_at TIMESTAMP WITH TIME ZONE,
-            usd_rate_auto_last_error VARCHAR(300)
+            usd_rate_auto_last_error VARCHAR(300),
+            shamcash_balance_alert_threshold NUMERIC(15, 2) DEFAULT 5000,
+            syriatel_balance_alert_threshold NUMERIC(15, 2) DEFAULT 5000
         );
         """
 
@@ -706,6 +708,8 @@ class DatabaseManager:
         # 🆕 نسخة الليرة السورية (old = قديمة, new = جديدة ÷100)
         alter_settings_syp_version = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS syp_version VARCHAR(10) DEFAULT 'new';"
         alter_settings_alert_threshold = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS agent_balance_alert_threshold BIGINT DEFAULT 100000;"
+        alter_settings_shamcash_alert_threshold = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS shamcash_balance_alert_threshold NUMERIC(15, 2) DEFAULT 5000;"
+        alter_settings_syriatel_alert_threshold = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS syriatel_balance_alert_threshold NUMERIC(15, 2) DEFAULT 5000;"
         alter_settings_active_cashier = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS active_cashier_profile_id INTEGER;"
         alter_settings_maintenance = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS maintenance_mode BOOLEAN DEFAULT FALSE;"
         alter_settings_deposits_enabled = "ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS deposits_enabled BOOLEAN DEFAULT TRUE;"
@@ -1033,6 +1037,8 @@ class DatabaseManager:
             alter_settings_min_withdraw_usd,
             alter_settings_syp_version,
             alter_settings_alert_threshold,
+            alter_settings_shamcash_alert_threshold,
+            alter_settings_syriatel_alert_threshold,
             alter_settings_active_cashier,
             alter_settings_maintenance,
             alter_settings_deposits_enabled,

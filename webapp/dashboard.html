@@ -793,10 +793,13 @@ function renderSettings(d){
         <div class="warn-box" style="border-color:var(--gold);color:var(--gold);">يحدد هذا الرقم المعيار الآلي لرقيب السيولة؛ في اللحظة التي ينخفض فيها رصيد الكاشيرة الحي عن هذا الرقم، يرسل لك السيرفر إنذار طوارئ فوري في التلغرام وتتوهج الشارة باللون الأحمر.</div>
         <div class="stat-grid" style="margin-bottom:14px;">
           <div class="stat-box"><div class="stat-label">رصيد الكاشيرة الحالي</div><div class="stat-value green">${fmt(d.agent_balance||0)} ل.س جديدة</div></div>
-          <div class="stat-box"><div class="stat-label">حد الإنذار المضبوط</div><div class="stat-value gold">${fmt(d.agent_balance_alert_threshold||100000)} ل.س جديدة</div></div>
+          <div class="stat-box"><div class="stat-label">حد الإنذار المضبوط</div><div class="stat-value gold">${fmt(d.agent_balance_alert_threshold??100000)} ل.س جديدة</div></div>
         </div>
-        <div class="field"><label>📉 حد إنذار نقص رصيد الكاشيرة (ل.س جديدة)</label><input id="agent_balance_alert_threshold" inputmode="numeric" value="${d.agent_balance_alert_threshold||100000}" placeholder="100000"><div class="hint">مثال: 300,000 — سيتم إرسال إنذار وتوهج اللوحة بمجرد نزول رصيد الكاشيرة تحت هذا الرقم.</div></div>
-        <button class="btn gold" onclick="saveCashierAlertThreshold()">💿 حفظ حد إنذار الكاشيرة</button>
+        <div class="field"><label>📉 حد إنذار رصيد iChancy (ل.س جديدة)</label><input id="agent_balance_alert_threshold" inputmode="numeric" value="${d.agent_balance_alert_threshold??100000}" placeholder="100000"></div>
+        <div class="field"><label>📉 حد إنذار رصيد شام كاش (SYP)</label><input id="shamcash_balance_alert_threshold" inputmode="decimal" value="${d.shamcash_balance_alert_threshold??5000}" placeholder="5000"></div>
+        <div class="field"><label>📉 حد إنذار رصيد سيريتل كاش</label><input id="syriatel_balance_alert_threshold" inputmode="decimal" value="${d.syriatel_balance_alert_threshold??5000}" placeholder="5000"></div>
+        <div class="hint">يُرسل تنبيه المجموعة فقط عند نزول أي رصيد متاح تحت حدّه. يجب ضبط مفتاح API Syria وحساب ShamCash ورقم/رمز Syriatel في إعدادات البيئة.</div>
+        <button class="btn gold" onclick="saveCashierAlertThreshold()">💿 حفظ حدود تنبيه السيولة</button>
       </div>`;
   } else if(currentSettingsSubTab === 'payment_opts') {
     subContent = `
@@ -842,9 +845,13 @@ function renderSettings(d){
 }
 
 async function saveCashierAlertThreshold(){
-  const thresh=parseInt(document.getElementById('agent_balance_alert_threshold').value)||100000;
-  if(thresh<0){setNotice('🚧 أدخل مبلغاً صحيحاً','error');return;}
-  try{await apiPost(SETTINGS_API,{action:'update_alert_threshold',agent_balance_alert_threshold:thresh});setNotice('✔️ تم حفظ حد إنذار الكاشيرة بنجاح');loadSettings('settings');}catch(e){setNotice('⛔ '+e.message,'error')}
+  const thresholds={
+    agent_balance_alert_threshold:document.getElementById('agent_balance_alert_threshold').value.replace(/,/g,''),
+    shamcash_balance_alert_threshold:document.getElementById('shamcash_balance_alert_threshold').value.replace(/,/g,''),
+    syriatel_balance_alert_threshold:document.getElementById('syriatel_balance_alert_threshold').value.replace(/,/g,'')
+  };
+  if(Object.values(thresholds).some(v=>v===''||!Number.isFinite(Number(v))||Number(v)<0)){setNotice('🚧 أدخل حدوداً رقمية صحيحة غير سالبة','error');return;}
+  try{await apiPost(SETTINGS_API,{action:'update_alert_threshold',...thresholds});setNotice('✔️ تم حفظ حدود تنبيه السيولة بنجاح');loadSettings('settings');}catch(e){setNotice('⛔ '+e.message,'error')}
 }
 
 function valSet(id, fallback) {
