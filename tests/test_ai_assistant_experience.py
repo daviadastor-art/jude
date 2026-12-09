@@ -300,6 +300,16 @@ class AIAssistantSmartnessTests(unittest.TestCase):
 class ButtonPaletteTests(unittest.TestCase):
     VALID = {"primary", "success", "danger"}
 
+    def test_ai_assistant_is_first_full_width_button_with_requested_custom_emoji(self):
+        from telegram_bot.keyboards import inline
+        with patch.object(inline.repo, "get_button_link", return_value="https://example.com"):
+            keyboard = inline.get_main_menu_keyboard(is_admin=True)
+        first_row = keyboard.inline_keyboard[0]
+        self.assertEqual(len(first_row), 1)
+        self.assertEqual(first_row[0].text, "المساعد الذكي")
+        self.assertEqual(first_row[0].callback_data, "ai_assistant_open")
+        self.assertEqual(first_row[0].icon_custom_emoji_id, "6192766679559185650")
+
     def test_every_style_is_a_valid_telegram_color(self):
         from telegram_bot.keyboards.premium import premium_button
         samples = (

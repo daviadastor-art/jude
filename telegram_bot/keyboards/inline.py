@@ -50,7 +50,13 @@ def get_wheel_url():
 
 
 def get_main_menu_keyboard(is_admin=False):
-    keyboard = []
+    keyboard = [[
+        premium_button(
+            text="المساعد الذكي",
+            callback_data="ai_assistant_open",
+            icon_custom_emoji_id="6192766679559185650",
+        )
+    ]]
     # User Mini App access is temporarily hidden until its display issue is fixed.
     if is_admin:
         keyboard.append([
@@ -95,8 +101,7 @@ def get_main_menu_keyboard(is_admin=False):
             premium_button(text="🧭 فتح الموقع", web_app=WebAppInfo(url=repo.get_button_link('website_url'))),
             premium_button(text="📲 تحميل التطبيق", url=repo.get_button_link('app_download_url'))
         ],
-        [premium_button(text="📚 Facebook البوت", url=repo.get_button_link('betting_url'))],
-        [premium_button(text="🤖 المساعد الذكي", callback_data="ai_assistant_open")]
+        [premium_button(text="📚 Facebook البوت", url=repo.get_button_link('betting_url'))]
     ])
 
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
