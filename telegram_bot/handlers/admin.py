@@ -20,6 +20,8 @@ from database.connection import DatabaseManager
 from integrations.syriatel_cash import (
     verify_incoming_deposit,
     verify_shamcash_deposit,
+    get_shamcash_balance,
+    get_syriatel_cash_balance,
     transfer_shamcash,
     friendly_verification_reason,
 )
@@ -29,6 +31,7 @@ from telegram_bot.backup import run_backup_and_send
 from telegram_bot.button_editor import make_keyboard_markup as InlineKeyboardMarkup
 from integrations.sptoday import SPtodayRateError
 from telegram_bot.exchange_rates import refresh_usd_rates_from_sptoday
+from telegram_bot.deposit_audit import build_deposit_audit_block
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -913,6 +916,36 @@ async def approve_dep_callback(callback: CallbackQuery):
     bonus_amount = public_bonus_amount + vip_deposit_bonus + vip_upgrade_reward
     # الإيداع والبونص يُضافان معاً إلى bot_balance كرصد نقدي قابل للسحب.
 
+    try:
+        player_before = await asyncio.to_thread(repo.get_user, tx['user_telegram_id'])
+    except Exception as exc:
+        logger.warning("Could not read player snapshot before manual tx #%s: %s", tx_id, exc)
+        player_before = None
+    cashier_before = None
+    cashier_after = None
+    payment_method = str(tx.get('payment_method') or '').strip().lower()
+    cashier_address = ''
+    if payment_method in {'sham_syp', 'sham_usd'}:
+        cashier_address = str(
+            tx.get('payment_destination')
+            or getattr(settings, 'SHAM_CASH_API_QUERY', '')
+            or ''
+        ).strip()
+        try:
+            cashier_before = await get_shamcash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read ShamCash balance before manual tx #%s: %s", tx_id, exc)
+    elif payment_method == 'syriatel':
+        cashier_address = str(
+            tx.get('payment_destination')
+            or getattr(settings, 'SYRIATEL_CASH_NUMBERS', '')
+            or ''
+        ).split(',')[0].strip()
+        try:
+            cashier_before = await get_syriatel_cash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read Syriatel Cash balance before manual tx #%s: %s", tx_id, exc)
+
     # 🔐 اعتماد ذري كامل (Update 4): قفل + إضافة على الرصيد الفعلي + تعليم المعاملة
     # في معاملة واحدة — يمنع 'الكتابة فوق' والقبول المزدوج.
     result = await asyncio.to_thread(repo.approve_deposit_atomic, telegram_id=tx['user_telegram_id'],
@@ -938,6 +971,16 @@ async def approve_dep_callback(callback: CallbackQuery):
         return
 
     new_balance = int(result.get('new_balance') or 0)
+    if payment_method in {'sham_syp', 'sham_usd'}:
+        try:
+            cashier_after = await get_shamcash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read ShamCash balance after manual tx #%s: %s", tx_id, exc)
+    elif payment_method == 'syriatel':
+        try:
+            cashier_after = await get_syriatel_cash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read Syriatel Cash balance after manual tx #%s: %s", tx_id, exc)
 
     # 🏅 تثبيت طبقة VIP الجديدة بعد قبول الإيداع (المكافأة احتُسبت ضمن bonus_amount أعلاه)
     try:
@@ -1031,12 +1074,24 @@ async def approve_dep_callback(callback: CallbackQuery):
 
 
     # تحديث رسالة قناة الإيداع مع الحفاظ على تفاصيل الطلب الأصلية
+    try:
+        audit_details = await build_deposit_audit_block(
+            tx,
+            result,
+            user_before=player_before,
+            cashier_before=cashier_before,
+            cashier_after=cashier_after,
+        )
+    except Exception as exc:
+        logger.warning("Could not build deposit audit report for manual tx #%s: %s", tx_id, exc)
+        audit_details = ""
     deposit_status = (
         f"✔️ <b>تم قبول طلب الإيداع #{tx_id} بنجاح.</b>\n"
         f"🪙 <b>مبلغ الإيداع:</b> <code>{deposit_amount:,} SYP</code>"
         f"{bonus_log_line}"
         f"{referral_log_line}\n"
         f"💳 <b>الرصيد النقدي الجديد:</b> <code>{new_balance:,} SYP</code>"
+        f"{audit_details}"
     )
     original_text = getattr(callback.message, 'html_text', None) or getattr(callback.message, 'caption', None) or ''
     await safe_edit_status_message(
@@ -1066,6 +1121,7 @@ async def approve_dep_callback(callback: CallbackQuery):
             f"{bonus_log_line}"
             f"{referral_log_line}\n"
             f"💳 الرصيد النقدي الجديد: {_fmt_syp_dual(new_balance)}"
+            f"{audit_details}"
         ),
         label="send_log(deposit approve)"
     )

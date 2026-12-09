@@ -20,8 +20,6 @@ from telegram_bot.button_editor import make_keyboard_markup as InlineKeyboardMar
 from telegram_bot.phone_verification import (
     is_own_contact,
     normalize_contact_phone,
-    phone_request_keyboard,
-    phone_request_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -223,33 +221,6 @@ async def _run_captcha_gate(event, data, telegram_id: str):
         await event.answer("🛡️ كمّل التحقق الأمني أولاً.", show_alert=True)
 
 
-def _event_chat_type(event):
-    chat = getattr(event, 'chat', None)
-    if chat is None:
-        chat = getattr(getattr(event, 'message', None), 'chat', None)
-    return getattr(chat, 'type', None)
-
-
-async def _show_phone_request(event, bot=None):
-    if _event_chat_type(event) == 'private':
-        text = phone_request_text()
-        if isinstance(event, Message):
-            await event.answer(text, reply_markup=phone_request_keyboard(), parse_mode='HTML')
-        elif isinstance(event, CallbackQuery) and event.message:
-            await event.message.answer(text, reply_markup=phone_request_keyboard(), parse_mode='HTML')
-            await event.answer('📱 شارك رقمك من الزر للمتابعة.', show_alert=True)
-        return
-    text = '📱 لازم تكمل التحقق برقم هاتفك داخل المحادثة الخاصة مع البوت؛ افتح البوت وابعت /start.'
-    chat_id = getattr(getattr(event, 'chat', None), 'id', None)
-    if chat_id is None:
-        chat_id = getattr(getattr(getattr(event, 'message', None), 'chat', None), 'id', None)
-    if bot and chat_id:
-        await bot.send_message(chat_id, text)
-    elif isinstance(event, Message):
-        await event.answer(text)
-    elif isinstance(event, CallbackQuery):
-        await event.answer(text, show_alert=True)
-
 
 class TermsCheckMiddleware(BaseMiddleware):
     async def __call__(
@@ -292,7 +263,6 @@ class TermsCheckMiddleware(BaseMiddleware):
             if (
                 cached_status[1]
                 and _terms_accepted_cache.get(telegram_id, 0) > time.time()
-                and _phone_verified_cache.get(telegram_id, 0) > time.time()
             ):
                 data['terms_user'] = None
                 return await handler(event, data)
@@ -353,33 +323,18 @@ class TermsCheckMiddleware(BaseMiddleware):
             await asyncio.to_thread(repo.create_user, telegram_id, username)
             db_user = await asyncio.to_thread(repo.get_user, telegram_id)
 
-        # Required for every user, including legacy users; only the owner's native Telegram
-        # contact shared in a private chat can satisfy this gate.
-        if not (db_user and db_user.get('phone_number')):
-            if isinstance(event, Message) and event.contact:
-                if _event_chat_type(event) == 'private' and is_own_contact(event.contact, user.id):
-                    phone = normalize_contact_phone(event.contact.phone_number)
+        # رقم الهاتف اختياري؛ إن شارك المستخدم جهة اتصاله الصحيحة طوعاً نخزنها.
+        if isinstance(event, Message) and event.contact:
+            if is_own_contact(event.contact, user.id):
+                phone = normalize_contact_phone(event.contact.phone_number)
+                if phone:
                     stored = await asyncio.to_thread(repo.record_user_phone, telegram_id, phone)
                     db_user = await asyncio.to_thread(repo.get_user, telegram_id)
                     if db_user and db_user.get('phone_number'):
                         invalidate_user_status_cache(telegram_id)
                         _phone_verified_cache[telegram_id] = time.time() + _PHONE_TTL
                         data['phone_was_saved'] = bool(stored)
-                    else:
-                        await event.answer('ما قدرنا نحفظ الرقم حالياً. جرّب مشاركة رقمك من الزر مرة تانية.')
-                        await _show_phone_request(event, data.get('bot'))
-                        return
-                else:
-                    await event.answer('لازم تشارك جهة اتصال حسابك نفسه من زر تيليغرام الرسمي، ومن الخاص مع البوت.')
-                    await _show_phone_request(event, data.get('bot'))
-                    return
-            elif isinstance(event, Message) and event.text and event.text.startswith('/start'):
-                # Let /start present the contact keyboard, but do not grant access.
-                data['terms_user'] = db_user
-                return await handler(event, data)
-            else:
-                await _show_phone_request(event, data.get('bot'))
-                return
+            # جهات الاتصال غير الصالحة لا تمنع بقية استخدام البوت.
 
         # 🌟 مسار الكاش السريع: مقبول مسبقاً خلال 60 ثانية.
         if _terms_accepted_cache.get(telegram_id, 0) > time.time():

@@ -25,7 +25,6 @@ from telegram_bot.middlewares.terms_check import (
 )
 from telegram_bot.miniapp_shortcuts import resolve_miniapp_shortcut
 from telegram_bot.game_logs import send_game_log_message
-from telegram_bot.phone_verification import phone_request_keyboard, phone_request_text
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -475,14 +474,6 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject,
         await asyncio.to_thread(repo.create_user, telegram_id, message.from_user.username)
         user = await asyncio.to_thread(repo.get_user, telegram_id)
 
-    # Require the user's own Telegram contact before any normal bot service is shown.
-    if not is_admin_user(user_id) and not (user and user.get('phone_number')):
-        if message.chat.type == 'private':
-            await message.answer(phone_request_text(), reply_markup=phone_request_keyboard(), parse_mode='HTML')
-        else:
-            await message.answer('📱 افتح المحادثة الخاصة مع البوت وأرسل /start لمشاركة رقمك والمتابعة.')
-        return
-
     # المستخدم العادي لا يرى القائمة الرئيسية قبل قبول الشروط
     if not is_admin_user(user_id) and user and not user.get('terms_accepted'):
         # ─── الكابتشا أولاً: كابتشا ← اشتراك إجباري ← شروط ← إنشاء حساب ───
@@ -509,7 +500,7 @@ async def handle_shared_phone(message: Message, state: FSMContext, terms_user=No
     """Continue onboarding after the middleware accepts the owner's Telegram contact."""
     user = terms_user or await asyncio.to_thread(repo.get_user, str(message.from_user.id))
     if not user or not user.get('phone_number'):
-        await message.answer('ما قدرنا نتحقق من رقمك. استخدم زر «مشاركة رقم هاتفي» بالخاص مع البوت.')
+        await message.answer('تعذر التحقق من جهة الاتصال.')
         return
     await state.clear()
     status_text = (

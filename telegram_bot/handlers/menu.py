@@ -19,6 +19,8 @@ from ichancy_api.client import ichancy_api_client
 from integrations.syriatel_cash import (
     verify_incoming_deposit,
     verify_shamcash_deposit,
+    get_shamcash_balance,
+    get_syriatel_cash_balance,
     friendly_verification_reason,
 )
 from integrations import oxapay
@@ -33,6 +35,7 @@ from telegram_bot.keyboards.inline import (
 )
 from telegram_bot.button_editor import make_keyboard_markup as InlineKeyboardMarkup
 from telegram_bot.game_logs import send_game_log_message
+from telegram_bot.deposit_audit import build_deposit_audit_block
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -1111,6 +1114,37 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
     if not tx or tx.get('status') != 'pending':
         return {'ok': False, 'reason': 'not_pending'}
     deposit_amount = int(float(tx.get('amount') or 0))
+    payment_method = str(tx.get('payment_method') or '').strip().lower()
+    is_shamcash = payment_method in {'sham_syp', 'sham_usd'}
+    is_syriatel = payment_method == 'syriatel'
+    try:
+        player_before = await asyncio.to_thread(repo.get_user, tx['user_telegram_id'])
+    except Exception as exc:
+        logger.warning("Could not read player snapshot before tx #%s: %s", tx_id, exc)
+        player_before = None
+    cashier_before = None
+    cashier_after = None
+    cashier_address = ''
+    if is_shamcash:
+        cashier_address = str(
+            tx.get('payment_destination')
+            or getattr(settings, 'SHAM_CASH_API_QUERY', '')
+            or ''
+        ).strip()
+        try:
+            cashier_before = await get_shamcash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read ShamCash balance before tx #%s: %s", tx_id, exc)
+    elif is_syriatel:
+        cashier_address = str(
+            tx.get('payment_destination')
+            or getattr(settings, 'SYRIATEL_CASH_NUMBERS', '')
+            or ''
+        ).split(',')[0].strip()
+        try:
+            cashier_before = await get_syriatel_cash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read Syriatel Cash balance before tx #%s: %s", tx_id, exc)
 
     # منع إعادة استخدام نفس رقم العملية
     if external_ref and await asyncio.to_thread(repo.is_external_ref_used, external_ref, exclude_tx_id=tx_id):
@@ -1162,6 +1196,16 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
     )
     if not result.get('ok') or result.get('already_approved'):
         return {'ok': False, 'reason': result.get('reason') or 'approve_failed'}
+    if is_shamcash:
+        try:
+            cashier_after = await get_shamcash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read ShamCash balance after tx #%s: %s", tx_id, exc)
+    elif is_syriatel:
+        try:
+            cashier_after = await get_syriatel_cash_balance(cashier_address)
+        except Exception as exc:
+            logger.warning("Could not read Syriatel Cash balance after tx #%s: %s", tx_id, exc)
     if vip_upgrade.get('upgraded'):
         try:
             await asyncio.to_thread(DatabaseManager.execute_query, "UPDATE users SET vip_tier = %s WHERE telegram_id = %s",
@@ -1201,7 +1245,7 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
 
     bonus_lines = []
     if public_bonus_amount > 0 and bonus_rule:
-        bonus_lines.append(f"🧧 بونص العرض: <code>{public_bonus_amount:,} ل.س جديدة</code> — <code>{bonus_rule.get('title')}</code>")
+        bonus_lines.append(f"🧧 بونص العرض: <code>{public_bonus_amount:,} ل.س جديدة</code> — <code>{html.escape(str(bonus_rule.get('title') or 'عرض'))}</code>")
     if vip_deposit_bonus > 0:
         bonus_lines.append(f"🏅 بونص VIP: <code>{vip_deposit_bonus:,} ل.س جديدة</code> (<code>{vip_deposit_pct:g}%</code>)")
     if vip_upgrade_reward > 0:
@@ -1214,7 +1258,7 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
         text=(
             f"✔️ <b>تم التحقق من حوالة {provider_label} تلقائياً وقبول الإيداع!</b>\n\n"
             f"📍 رقم الطلب: <code>#{tx_id}</code>\n"
-            f"🔢 رقم العملية: <code>{external_ref or '—'}</code>\n"
+            f"🔢 رقم العملية: <code>{html.escape(str(external_ref or '—'))}</code>\n"
             f"🪙 مبلغ الإيداع: {_fmt_syp_dual(deposit_amount)}"
             f"{bonus_text}\n"
             f"🔷 رصيدك النقدي الآن: {_fmt_syp_dual(safe_balance(user))}"
@@ -1225,10 +1269,33 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
         f"✔️ <b>قبول إيداع {provider_label} تلقائي</b>\n\n"
         f"📍 الطلب: <code>#{tx_id}</code>\n"
         f"🧑‍💼 المستخدم: <code>{tx['user_telegram_id']}</code>\n"
-        f"🔢 العملية: <code>{external_ref or '—'}</code>\n"
+        f"🔢 العملية: <code>{html.escape(str(external_ref or '—'))}</code>\n"
         f"🪙 المبلغ: {_fmt_syp_dual(deposit_amount)}\n"
         f"🧧 البونص: <code>{bonus_amount:,} ل.س جديدة</code>"
     )
+    bonus_audit_lines = []
+    if public_bonus_amount > 0 and bonus_rule:
+        bonus_audit_lines.append(
+            f"• بونص العرض: <code>{public_bonus_amount:,} ل.س جديدة</code> — "
+            f"<code>{html.escape(str(bonus_rule.get('title') or 'عرض'))}</code>"
+        )
+    if vip_deposit_bonus > 0:
+        bonus_audit_lines.append(f"• بونص VIP: <code>{vip_deposit_bonus:,} ل.س جديدة</code> (<code>{vip_deposit_pct:g}%</code>)")
+    if vip_upgrade_reward > 0:
+        bonus_audit_lines.append(f"• مكافأة ترقية VIP: <code>{vip_upgrade_reward:,} ل.س جديدة</code>")
+    if bonus_amount > 0:
+        auto_log_text += "\n🎁 <b>تفصيل مكونات البونص</b>\n" + ("\n".join(bonus_audit_lines) or "• تفاصيل العرض غير متاحة")
+    try:
+        auto_log_text += await build_deposit_audit_block(
+            tx,
+            result,
+            user_before=player_before,
+            user_after=user,
+            cashier_before=cashier_before,
+            cashier_after=cashier_after,
+        )
+    except Exception as exc:
+        logger.warning("Could not build deposit audit report for tx #%s: %s", tx_id, exc)
     await send_log_message(bot, auto_log_text)
     # إرسال إشعار القبول النهائي إلى قناة مزود الدفع نفسه، وليس دائماً إلى قناة Syriatel.
     if str(provider_label).strip().lower() == 'shamcash':
