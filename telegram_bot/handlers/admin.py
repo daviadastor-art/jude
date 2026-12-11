@@ -4803,6 +4803,7 @@ def _agent_settings_keyboard():
         [premium_button(text="🆔 تعديل Parent ID", callback_data="adm_agent_field_parent_id"),
          premium_button(text="🆔 تعديل Agent ID", callback_data="adm_agent_field_agent_id")],
         [premium_button(text="🌐 تغيير / اختبار البروكسي", callback_data="adm_agent_proxy_edit")],
+        [premium_button(text="🧪 اختبار الاتصال بالكامل", callback_data="adm_agent_full_connection_test")],
         [premium_button(text="↩️ لوحة الأدمن", callback_data="caesar_control_panel")],
     ])
 
@@ -4936,6 +4937,103 @@ async def adm_agent_field_save(message: Message, state: FSMContext):
             await message.answer(f"تعذر حفظ كلمة المرور. ({type(exc).__name__})")
         else:
             await message.answer(f"تعذر حفظ التعديل. ({type(exc).__name__})")
+
+
+def _run_agent_connection_diagnostics():
+    """Run safe read-only connectivity checks; never return secrets or token values."""
+    import requests
+    from urllib.parse import urlparse
+    from config import settings as app_settings
+
+    checks = []
+    started = time.monotonic()
+    def record(label, ok, detail, elapsed_ms=None):
+        checks.append({"label": label, "ok": bool(ok), "detail": str(detail), "elapsed_ms": elapsed_ms})
+
+    db_started = time.monotonic()
+    try:
+        row = DatabaseManager.execute_query("SELECT 1", fetch="one")
+        record("قاعدة البيانات", bool(row and row[0] == 1), "تنفيذ SELECT 1 ناجح." if row and row[0] == 1 else "لم يُرجع الاستعلام النتيجة المتوقعة.", round((time.monotonic() - db_started) * 1000))
+    except Exception as exc:
+        record("قاعدة البيانات", False, f"{type(exc).__name__}: {str(exc)[:220]}", round((time.monotonic() - db_started) * 1000))
+
+    runtime = {}
+    try:
+        runtime = ichancy_api_client._get_runtime_agent_config() or {}
+    except Exception as exc:
+        record("قراءة إعدادات الحساب", False, f"تعذر تحميل الإعدادات ({type(exc).__name__}).")
+    username = runtime.get("username") or getattr(app_settings, "AGENT_USERNAME", None)
+    password = runtime.get("password") or getattr(app_settings, "AGENT_PASSWORD", None)
+    parent_id = runtime.get("parent_id") or getattr(app_settings, "PARENT_ID", None)
+    agent_id = runtime.get("agent_id") or getattr(app_settings, "AGENT_ID", None)
+    proxy = runtime.get("proxy_url") or getattr(app_settings, "ICHANCY_PROXY_URL", "") or ""
+    record(
+        "اكتمال الإعدادات",
+        bool(username and password and parent_id and agent_id),
+        f"اسم الدخول={'موجود' if username else 'ناقص'}؛ كلمة المرور={'موجودة' if password else 'ناقصة'}؛ Parent ID={'موجود' if parent_id else 'ناقص'}؛ Agent ID={'موجود' if agent_id else 'ناقص'}.",
+    )
+
+    base_url = str(getattr(ichancy_api_client, "BASE_URL", "https://agents.ichancy100.com")).rstrip("/")
+    parsed_proxy = urlparse(proxy) if proxy else None
+    proxy_label = "بدون بروكسي" if not proxy else f"{parsed_proxy.scheme}://{parsed_proxy.hostname or 'host'}:{parsed_proxy.port or 'default'}"
+    net_started = time.monotonic()
+    try:
+        kwargs = {"timeout": 12}
+        if proxy:
+            kwargs["proxies"] = {"http": proxy, "https": proxy}
+        response = requests.get(base_url, **kwargs)
+        ok = response.status_code < 500
+        record("الوصول لخادم iChancy", ok, f"{proxy_label}؛ HTTP {response.status_code}؛ الوجهة {base_url}.", round((time.monotonic() - net_started) * 1000))
+    except requests.RequestException as exc:
+        safe_error = str(exc).replace(proxy, "[proxy]") if proxy else str(exc)
+        record("الوصول لخادم iChancy", False, f"{proxy_label}؛ {type(exc).__name__}: {safe_error[:220]}؛ الوجهة {base_url}.", round((time.monotonic() - net_started) * 1000))
+
+    auth_started = time.monotonic()
+    signed_in = False
+    try:
+        signed_in = bool(ichancy_api_client._official_sign_in())
+        auth_detail = "نجح تسجيل الدخول واستلم النظام جلسة صالحة." if signed_in else (getattr(ichancy_api_client, "_official_last_auth_error", None) or "فشل تسجيل الدخول؛ راجع بيانات الحساب أو تفاصيل الاتصال السابقة.")
+        record("مصادقة الوكيل", signed_in, auth_detail, round((time.monotonic() - auth_started) * 1000))
+    except Exception as exc:
+        record("مصادقة الوكيل", False, f"{type(exc).__name__}: {str(exc)[:220]}", round((time.monotonic() - auth_started) * 1000))
+
+    if signed_in:
+        api_started = time.monotonic()
+        try:
+            balance = ichancy_api_client._get_admin_balance()
+            api_ok = balance is not None
+            detail = "نجح استعلام API للقراءة فقط (محفظة الوكيل)." if api_ok else "تم الاتصال لكن لم تُستخرج نتيجة محفظة صالحة؛ تحقق من صلاحيات الحساب واستجابة API."
+            if api_ok:
+                detail += f" القيمة المعادة: {int(balance):,} NPS."
+            record("استجابة API للوكيل", api_ok, detail, round((time.monotonic() - api_started) * 1000))
+        except Exception as exc:
+            record("استجابة API للوكيل", False, f"{type(exc).__name__}: {str(exc)[:220]}", round((time.monotonic() - api_started) * 1000))
+    else:
+        record("استجابة API للوكيل", False, "لم يُنفذ الاختبار المحمي لأن مصادقة الوكيل لم تنجح.")
+
+    return {"checks": checks, "total_ms": round((time.monotonic() - started) * 1000)}
+
+
+@router.callback_query(F.data == "adm_agent_full_connection_test")
+async def adm_agent_full_connection_test(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    await safe_answer_callback(callback, "⏳ جارٍ تنفيذ فحوصات الاتصال الآمنة…")
+    progress = await callback.message.answer("🧪 <b>بدأ اختبار الاتصال الشامل…</b>\nيتم فحص قاعدة البيانات والشبكة ومصادقة الوكيل وواجهة API للقراءة فقط.")
+    try:
+        result = await asyncio.to_thread(_run_agent_connection_diagnostics)
+        lines = ["🧪 <b>تقرير اختبار الاتصال الشامل</b>", ""]
+        for check in result["checks"]:
+            icon = "✅" if check["ok"] else "❌"
+            elapsed = f" — <code>{check['elapsed_ms']} ms</code>" if check.get("elapsed_ms") is not None else ""
+            lines.append(f"{icon} <b>{html.escape(check['label'])}</b>{elapsed}")
+            lines.append(f"   {html.escape(check['detail'])}")
+        overall = all(check["ok"] for check in result["checks"])
+        lines.extend(["", f"النتيجة الإجمالية: <b>{'الاتصال يعمل بالكامل' if overall else 'هناك نقاط تحتاج مراجعة'}</b>", f"المدة الإجمالية: <code>{result['total_ms']} ms</code>", "", "ملاحظة: لم يتم عرض كلمة المرور أو أي توكن في هذا التقرير."])
+        await safe_edit_text(progress, "\n".join(lines), reply_markup=_agent_settings_keyboard(), parse_mode="HTML")
+    except Exception as exc:
+        logger.exception("Full agent connectivity diagnostics failed")
+        await safe_edit_text(progress, f"❌ تعذر إكمال التقرير: <code>{html.escape(type(exc).__name__)}</code>", reply_markup=_agent_settings_keyboard(), parse_mode="HTML")
 
 
 @router.callback_query(F.data == "adm_agent_proxy_edit")
