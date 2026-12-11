@@ -4790,14 +4790,18 @@ async def adm_lb_history_callback(callback: CallbackQuery):
 
 
 class AgentAccountStates(StatesGroup):
-    entering_profile = State()
+    entering_field = State()
     entering_proxy = State()
 
 
 def _agent_settings_keyboard():
     from aiogram.types import InlineKeyboardMarkup
     return InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text="✏️ تعديل بيانات الوكيل / الكاشيرة", callback_data="adm_agent_profile_edit")],
+        [premium_button(text="👤 تعديل اسم الدخول", callback_data="adm_agent_field_username"),
+         premium_button(text="📧 تعديل البريد", callback_data="adm_agent_field_email")],
+        [premium_button(text="🔒 تغيير كلمة المرور", callback_data="adm_agent_field_password")],
+        [premium_button(text="🆔 تعديل Parent ID", callback_data="adm_agent_field_parent_id"),
+         premium_button(text="🆔 تعديل Agent ID", callback_data="adm_agent_field_agent_id")],
         [premium_button(text="🌐 تغيير / اختبار البروكسي", callback_data="adm_agent_proxy_edit")],
         [premium_button(text="↩️ لوحة الأدمن", callback_data="caesar_control_panel")],
     ])
@@ -4819,70 +4823,119 @@ async def adm_agent_account_settings(callback: CallbackQuery, state: FSMContext)
         f"🆔 Parent ID: <code>{html.escape(str(runtime.get('parent_id') or 'غير مضبوط'))}</code>\n"
         f"🆔 Agent ID: <code>{html.escape(str(runtime.get('agent_id') or 'غير مضبوط'))}</code>\n"
         f"🌐 Proxy: <code>{html.escape(str(proxy_state))}</code>\n\n"
-        "لأسباب أمنية لا يتم عرض كلمة المرور الحالية. عند التعديل يمكن تركها فارغة للاحتفاظ بها."
+        "اختر الزر الخاص بالمعلومة التي تريد تعديلها. كلمة المرور الحالية لا تُعرض."
     )
     await safe_edit_text(callback.message, text, reply_markup=_agent_settings_keyboard(), parse_mode="HTML")
     await safe_answer_callback(callback)
 
 
-@router.callback_query(F.data == "adm_agent_profile_edit")
-async def adm_agent_profile_edit(callback: CallbackQuery, state: FSMContext):
+_AGENT_FIELD_LABELS = {
+    "username": "اسم الدخول",
+    "email": "البريد الإلكتروني",
+    "password": "كلمة المرور الجديدة",
+    "parent_id": "Parent ID",
+    "agent_id": "Agent ID",
+}
+
+
+@router.callback_query(F.data.startswith("adm_agent_field_"))
+async def adm_agent_field_edit(callback: CallbackQuery, state: FSMContext):
     if not await ensure_admin_callback(callback):
         return
-    await state.set_state(AgentAccountStates.entering_profile)
-    await callback.message.answer(
-        "أرسل القيم في رسالة واحدة، كل قيمة بسطر وبالترتيب التالي:\n"
-        "1) اسم الدخول للوكيل\n2) البريد الإلكتروني\n3) كلمة المرور (اتركها فارغة للاحتفاظ بالحالية)\n"
-        "4) Parent ID\n5) Agent ID\n\n"
-        "أرسل /cancel للإلغاء. لن يتم عرض كلمة المرور بعد الحفظ."
-    )
+    field = callback.data.removeprefix("adm_agent_field_")
+    if field not in _AGENT_FIELD_LABELS:
+        await safe_answer_callback(callback, "الحقل غير معروف.", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(agent_field=field)
+    await state.set_state(AgentAccountStates.entering_field)
+    label = _AGENT_FIELD_LABELS[field]
+    extra = " لن تظهر القيمة الحالية؛ اكتب كلمة المرور الجديدة فقط." if field == "password" else ""
+    await callback.message.answer(f"أرسل {label} الجديدة برسالة واحدة.{extra}\nأرسل /cancel للإلغاء.")
     await safe_answer_callback(callback)
 
 
-@router.message(AgentAccountStates.entering_profile)
-async def adm_agent_profile_save(message: Message, state: FSMContext):
+@router.message(AgentAccountStates.entering_field)
+async def adm_agent_field_save(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state):
         return
-    if (message.text or "").strip().lower() == "/cancel":
+    value = (message.text or "").strip()
+    data = await state.get_data()
+    field = data.get("agent_field")
+    if value.lower() == "/cancel":
         await state.clear()
-        await message.answer("تم الإلغاء.")
+        await message.answer("تم الإلغاء.", reply_markup=_agent_settings_keyboard())
         return
-    lines = (message.text or "").splitlines()
-    if len(lines) != 5:
-        await message.answer("الرجاء إرسال 5 أسطر بالترتيب المطلوب، أو /cancel.")
+    if field not in _AGENT_FIELD_LABELS:
+        await state.clear()
+        await message.answer("انتهت جلسة التعديل؛ افتح صفحة بيانات الوكيل وحاول مجددًا.")
         return
-    username, email, new_password, parent_id, agent_id = [line.strip() for line in lines]
-    if not username or not email or not parent_id.isdigit() or not agent_id.isdigit():
-        await message.answer("القيم غير صالحة: اسم الدخول والبريد مطلوبان وParent ID وAgent ID يجب أن يكونا أرقامًا.")
+    if not value:
+        await message.answer("لا يمكن أن تكون القيمة فارغة. أرسل قيمة صالحة أو /cancel.")
         return
+    if field in {"parent_id", "agent_id"} and not value.isdigit():
+        await message.answer("يجب أن يكون المعرّف أرقامًا فقط. أعد الإرسال أو /cancel.")
+        return
+    if field == "username" and any(ch.isspace() for ch in value):
+        await message.answer("اسم الدخول لا يجب أن يحتوي مسافات. أعد الإرسال أو /cancel.")
+        return
+    if field == "email" and ("@" not in value or "." not in value.rsplit("@", 1)[-1]):
+        await message.answer("صيغة البريد الإلكتروني غير صحيحة. أعد الإرسال أو /cancel.")
+        return
+
+    # Do not leave a newly submitted password visible in the administrator's chat.
+    if field == "password":
+        try:
+            await message.delete()
+        except Exception:
+            logger.warning("Could not delete the admin password message from Telegram chat")
+
     try:
         current = await asyncio.to_thread(ichancy_api_client._get_runtime_agent_config)
-        password = new_password or current.get("password") or getattr(settings, "AGENT_PASSWORD", None)
-        if not password:
-            await message.answer("لا توجد كلمة مرور محفوظة. أدخل كلمة المرور بدل ترك السطر فارغًا.")
-            return
+        current_values = {
+            "username": current.get("username") or getattr(settings, "AGENT_USERNAME", None) or "",
+            "password": current.get("password") or getattr(settings, "AGENT_PASSWORD", None) or "",
+            "email": current.get("email") or "",
+            "parent_id": current.get("parent_id") or getattr(settings, "PARENT_ID", None) or "",
+            "agent_id": current.get("agent_id") or getattr(settings, "AGENT_ID", None) or "",
+            "proxy_url": current.get("proxy_url") or getattr(settings, "ICHANCY_PROXY_URL", "") or "",
+        }
+        current_values[field] = value
         await asyncio.to_thread(
             DatabaseManager.execute_query,
             "INSERT INTO agent_runtime_config (id, username, password, email, parent_id, agent_id, proxy_url, updated_at) "
             "VALUES (1, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP) "
             "ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, password = EXCLUDED.password, "
-            "email = EXCLUDED.email, parent_id = EXCLUDED.parent_id, agent_id = EXCLUDED.agent_id, updated_at = CURRENT_TIMESTAMP",
-            (username, password, email, parent_id, agent_id, current.get("proxy_url") or getattr(settings, "ICHANCY_PROXY_URL", "")),
+            "email = EXCLUDED.email, parent_id = EXCLUDED.parent_id, agent_id = EXCLUDED.agent_id, "
+            "proxy_url = EXCLUDED.proxy_url, updated_at = CURRENT_TIMESTAMP",
+            tuple(current_values[key] for key in ("username", "password", "email", "parent_id", "agent_id", "proxy_url")),
         )
-        await asyncio.to_thread(
-            DatabaseManager.execute_query,
-            "UPDATE bot_settings SET ichancy_access_token = NULL, ichancy_refresh_token = NULL, ichancy_access_token_expires_at = 0 WHERE id = 1",
-        )
-        ichancy_api_client._official_access_token = None
-        ichancy_api_client._official_refresh_token = None
-        ichancy_api_client._official_access_token_expires_at = 0
-        signed_in = await asyncio.to_thread(ichancy_api_client._official_sign_in)
+
+        signed_in = None
+        if field in {"username", "password"}:
+            await asyncio.to_thread(
+                DatabaseManager.execute_query,
+                "UPDATE bot_settings SET ichancy_access_token = NULL, ichancy_refresh_token = NULL, ichancy_access_token_expires_at = 0 WHERE id = 1",
+            )
+            ichancy_api_client._official_access_token = None
+            ichancy_api_client._official_refresh_token = None
+            ichancy_api_client._official_access_token_expires_at = 0
+            signed_in = await asyncio.to_thread(ichancy_api_client._official_sign_in)
+
         await state.clear()
-        result = "✅ تم الحفظ ومسح توكنات الحساب السابق وتسجيل الدخول فورًا بالحساب الجديد." if signed_in else "⚠️ تم الحفظ ومسح التوكنات القديمة، لكن تعذر تسجيل الدخول الآن. تحقق من بيانات الاعتماد/البروكسي؛ سيعاد المحاولة تلقائيًا عند الطلب التالي."
+        if field == "password":
+            result = "✅ تم تغيير كلمة المرور، ومسح التوكنات القديمة." + (" تم تسجيل الدخول فورًا." if signed_in else " تعذر تسجيل الدخول الآن؛ ستتم المحاولة تلقائيًا.")
+        elif field == "username":
+            result = "✅ تم تحديث اسم الدخول ومسح التوكنات القديمة." + (" تم تسجيل الدخول فورًا." if signed_in else " تعذر تسجيل الدخول الآن؛ تحقق من البيانات.")
+        else:
+            result = f"✅ تم تحديث {html.escape(_AGENT_FIELD_LABELS[field])} فقط."
         await message.answer(result, reply_markup=_agent_settings_keyboard())
     except Exception as exc:
-        logger.exception("Failed to save runtime agent profile")
-        await message.answer(f"تعذر حفظ الإعدادات. تحقق من اتصال قاعدة البيانات. ({type(exc).__name__})")
+        logger.exception("Failed to update a single runtime agent field")
+        if field == "password":
+            await message.answer(f"تعذر حفظ كلمة المرور. ({type(exc).__name__})")
+        else:
+            await message.answer(f"تعذر حفظ التعديل. ({type(exc).__name__})")
 
 
 @router.callback_query(F.data == "adm_agent_proxy_edit")
