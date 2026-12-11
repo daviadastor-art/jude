@@ -194,9 +194,42 @@ class IChancyClient:
         except Exception as exc:
             logger.warning("Could not persist official API tokens: %s", exc)
 
+    def _get_runtime_agent_config(self):
+        """Fetch runtime credentials from the shared DB so all workers honor admin changes."""
+        try:
+            from database.connection import DatabaseManager
+            row = DatabaseManager.execute_query_dict(
+                "SELECT username, password, email, parent_id, agent_id, proxy_url FROM agent_runtime_config WHERE id = 1",
+                fetch="one",
+            )
+            if row:
+                return dict(row)
+        except Exception as exc:
+            logger.debug("Runtime agent configuration unavailable: %s", exc)
+        return {
+            "username": getattr(settings, "AGENT_USERNAME", None),
+            "password": getattr(settings, "AGENT_PASSWORD", None),
+            "email": None,
+            "parent_id": getattr(settings, "PARENT_ID", None),
+            "agent_id": getattr(settings, "AGENT_ID", None),
+            "proxy_url": getattr(settings, "ICHANCY_PROXY_URL", ""),
+        }
+
+    def apply_runtime_proxy(self, proxy_url):
+        """Replace proxy transport for current and future worker-local sessions."""
+        proxy_url = (proxy_url or "").strip()
+        self.session.proxies.clear()
+        if proxy_url:
+            self.session.proxies.update({"http": proxy_url, "https": proxy_url})
+        local = getattr(self, "_session_local", None)
+        if local is not None:
+            local.session = None
+
     def _official_sign_in(self):
-        username = getattr(settings, "AGENT_USERNAME", None)
-        password = getattr(settings, "AGENT_PASSWORD", None)
+        runtime = self._get_runtime_agent_config()
+        self.apply_runtime_proxy(runtime.get("proxy_url") or "")
+        username = runtime.get("username") or getattr(settings, "AGENT_USERNAME", None)
+        password = runtime.get("password") or getattr(settings, "AGENT_PASSWORD", None)
         self._official_last_auth_error = None
         if not username or not password or str(password).startswith("ضع_"):
             self._official_last_auth_error = "بيانات AGENT_USERNAME أو AGENT_PASSWORD غير مضبوطة في Render"
@@ -474,8 +507,11 @@ class IChancyClient:
         # iChancy's registration permission is attached to the configured
         # parent/affiliate account. Prefer PARENT_ID (the documented setting),
         # and only use AGENT_ID as a backwards-compatible fallback.
+        runtime = self._get_runtime_agent_config()
         registration_parent_id = (
             self._normalize_agent_id(parent_id)
+            or self._normalize_agent_id(runtime.get("parent_id"))
+            or self._normalize_agent_id(runtime.get("agent_id"))
             or self._normalize_agent_id(settings.PARENT_ID)
             or self._normalize_agent_id(getattr(settings, "AGENT_ID", None))
         )
@@ -543,7 +579,8 @@ class IChancyClient:
 
     def _get_agent_transaction_list(self, from_date, to_date, limit=1000, start=0, is_to_me=False, affiliate_id=None):
         """جلب سجل حركات الكاشيرة/الوكيل من iChancy."""
-        agent_id = affiliate_id or getattr(settings, 'AGENT_ID', None) or getattr(settings, 'PARENT_ID', None)
+        runtime = self._get_runtime_agent_config()
+        agent_id = affiliate_id or runtime.get('agent_id') or runtime.get('parent_id') or getattr(settings, 'AGENT_ID', None) or getattr(settings, 'PARENT_ID', None)
         try:
             agent_id_int = int(agent_id) if agent_id else None
         except Exception:

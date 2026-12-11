@@ -417,6 +417,19 @@ class DatabaseManager:
         );
         """
 
+        agent_runtime_config_table = """
+        CREATE TABLE IF NOT EXISTS agent_runtime_config (
+            id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+            username TEXT,
+            password TEXT,
+            email TEXT,
+            parent_id TEXT,
+            agent_id TEXT,
+            proxy_url TEXT,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        """
+
         integration_api_keys_table = """
         CREATE TABLE IF NOT EXISTS integration_api_keys (
             provider VARCHAR(50) PRIMARY KEY,
@@ -1008,6 +1021,7 @@ class DatabaseManager:
             gift_campaign_redemptions_table,
             gift_campaign_redemptions_user_time_index,
             bot_settings_table,
+            agent_runtime_config_table,
             integration_api_keys_table,
             button_editor_settings_table,
             referral_commissions_table,

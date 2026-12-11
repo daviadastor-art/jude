@@ -246,6 +246,7 @@ def get_admin_keyboard():
         [premium_button(text="💹 أسعار الصرف", callback_data="adm_rates_menu")],
         [premium_button(text="🏷️ عمولة السحب", callback_data="adm_comm_menu")],
         [premium_button(text="🕹️ رصيد محفظة الوكيل", callback_data="adm_agent_bal")],
+        [premium_button(text="👤 بيانات الوكيل / الكاشيرة", callback_data="adm_agent_account_settings")],
         [premium_button(text="💳 عناوين الإيداع", callback_data="adm_payment_addresses")],
         [premium_button(text=deposit_toggle_label, callback_data="adm_toggle_all_deposits")],
         [premium_button(text="📣 إرسال رسالة للمستخدمين", callback_data="adm_broadcast")],
@@ -277,6 +278,7 @@ def get_admin_dashboard_keyboard(refresh_callback="caesar_control_panel"):
             premium_button(text="💹 أسعار الصرف", callback_data="adm_rates_menu")
         ],
         [premium_button(text="🕹️ رصيد الوكيل", callback_data="adm_agent_bal")],
+        [premium_button(text="👤 بيانات الوكيل / الكاشيرة", callback_data="adm_agent_account_settings")],
         [
             premium_button(text="💳 عناوين الإيداع", callback_data="adm_payment_addresses"),
             premium_button(text="📈 تحديث السيولة", callback_data="adm_sync_liquidity")
@@ -4785,3 +4787,165 @@ async def adm_lb_history_callback(callback: CallbackQuery):
         parse_mode="HTML"
     )
     await safe_answer_callback(callback)
+
+
+class AgentAccountStates(StatesGroup):
+    entering_profile = State()
+    entering_proxy = State()
+
+
+def _agent_settings_keyboard():
+    from aiogram.types import InlineKeyboardMarkup
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="✏️ تعديل بيانات الوكيل / الكاشيرة", callback_data="adm_agent_profile_edit")],
+        [premium_button(text="🌐 تغيير / اختبار البروكسي", callback_data="adm_agent_proxy_edit")],
+        [premium_button(text="↩️ لوحة الأدمن", callback_data="caesar_control_panel")],
+    ])
+
+
+@router.callback_query(F.data == "adm_agent_account_settings")
+async def adm_agent_account_settings(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    runtime = await asyncio.to_thread(ichancy_api_client._get_runtime_agent_config)
+    password_state = "مضبوطة (مخفية)" if runtime.get("password") else "غير مضبوطة"
+    proxy_state = runtime.get("proxy_url") or getattr(settings, "ICHANCY_PROXY_URL", "") or "غير مستخدم"
+    text = (
+        "🛡️ <b>بيانات الوكيل / الكاشيرة</b>\n\n"
+        f"📧 البريد: <code>{html.escape(str(runtime.get('email') or 'غير مضبوط'))}</code>\n"
+        f"👤 اسم الدخول: <code>{html.escape(str(runtime.get('username') or 'غير مضبوط'))}</code>\n"
+        f"🔒 كلمة المرور: <code>{password_state}</code>\n"
+        f"🆔 Parent ID: <code>{html.escape(str(runtime.get('parent_id') or 'غير مضبوط'))}</code>\n"
+        f"🆔 Agent ID: <code>{html.escape(str(runtime.get('agent_id') or 'غير مضبوط'))}</code>\n"
+        f"🌐 Proxy: <code>{html.escape(str(proxy_state))}</code>\n\n"
+        "لأسباب أمنية لا يتم عرض كلمة المرور الحالية. عند التعديل يمكن تركها فارغة للاحتفاظ بها."
+    )
+    await safe_edit_text(callback.message, text, reply_markup=_agent_settings_keyboard(), parse_mode="HTML")
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data == "adm_agent_profile_edit")
+async def adm_agent_profile_edit(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.set_state(AgentAccountStates.entering_profile)
+    await callback.message.answer(
+        "أرسل القيم في رسالة واحدة، كل قيمة بسطر وبالترتيب التالي:\n"
+        "1) اسم الدخول للوكيل\n2) البريد الإلكتروني\n3) كلمة المرور (اتركها فارغة للاحتفاظ بالحالية)\n"
+        "4) Parent ID\n5) Agent ID\n\n"
+        "أرسل /cancel للإلغاء. لن يتم عرض كلمة المرور بعد الحفظ."
+    )
+    await safe_answer_callback(callback)
+
+
+@router.message(AgentAccountStates.entering_profile)
+async def adm_agent_profile_save(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    if (message.text or "").strip().lower() == "/cancel":
+        await state.clear()
+        await message.answer("تم الإلغاء.")
+        return
+    lines = (message.text or "").splitlines()
+    if len(lines) != 5:
+        await message.answer("الرجاء إرسال 5 أسطر بالترتيب المطلوب، أو /cancel.")
+        return
+    username, email, new_password, parent_id, agent_id = [line.strip() for line in lines]
+    if not username or not email or not parent_id.isdigit() or not agent_id.isdigit():
+        await message.answer("القيم غير صالحة: اسم الدخول والبريد مطلوبان وParent ID وAgent ID يجب أن يكونا أرقامًا.")
+        return
+    try:
+        current = await asyncio.to_thread(ichancy_api_client._get_runtime_agent_config)
+        password = new_password or current.get("password") or getattr(settings, "AGENT_PASSWORD", None)
+        if not password:
+            await message.answer("لا توجد كلمة مرور محفوظة. أدخل كلمة المرور بدل ترك السطر فارغًا.")
+            return
+        await asyncio.to_thread(
+            DatabaseManager.execute_query,
+            "INSERT INTO agent_runtime_config (id, username, password, email, parent_id, agent_id, proxy_url, updated_at) "
+            "VALUES (1, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP) "
+            "ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, password = EXCLUDED.password, "
+            "email = EXCLUDED.email, parent_id = EXCLUDED.parent_id, agent_id = EXCLUDED.agent_id, updated_at = CURRENT_TIMESTAMP",
+            (username, password, email, parent_id, agent_id, current.get("proxy_url") or getattr(settings, "ICHANCY_PROXY_URL", "")),
+        )
+        await asyncio.to_thread(
+            DatabaseManager.execute_query,
+            "UPDATE bot_settings SET ichancy_access_token = NULL, ichancy_refresh_token = NULL, ichancy_access_token_expires_at = 0 WHERE id = 1",
+        )
+        ichancy_api_client._official_access_token = None
+        ichancy_api_client._official_refresh_token = None
+        ichancy_api_client._official_access_token_expires_at = 0
+        signed_in = await asyncio.to_thread(ichancy_api_client._official_sign_in)
+        await state.clear()
+        result = "✅ تم الحفظ ومسح توكنات الحساب السابق وتسجيل الدخول فورًا بالحساب الجديد." if signed_in else "⚠️ تم الحفظ ومسح التوكنات القديمة، لكن تعذر تسجيل الدخول الآن. تحقق من بيانات الاعتماد/البروكسي؛ سيعاد المحاولة تلقائيًا عند الطلب التالي."
+        await message.answer(result, reply_markup=_agent_settings_keyboard())
+    except Exception as exc:
+        logger.exception("Failed to save runtime agent profile")
+        await message.answer(f"تعذر حفظ الإعدادات. تحقق من اتصال قاعدة البيانات. ({type(exc).__name__})")
+
+
+@router.callback_query(F.data == "adm_agent_proxy_edit")
+async def adm_agent_proxy_edit(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.set_state(AgentAccountStates.entering_proxy)
+    await callback.message.answer(
+        "أرسل رابط البروكسي بصيغة http://user:pass@host:port أو socks5h://host:port.\n"
+        "أرسل OFF لإيقاف البروكسي، أو /cancel للإلغاء. سيتم اختباره قبل اعتماده."
+    )
+    await safe_answer_callback(callback)
+
+
+@router.message(AgentAccountStates.entering_proxy)
+async def adm_agent_proxy_save(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    value = (message.text or "").strip()
+    if value.lower() == "/cancel":
+        await state.clear()
+        await message.answer("تم الإلغاء.")
+        return
+    proxy = "" if value.lower() == "off" else value
+    if proxy:
+        from urllib.parse import urlparse
+        parsed = urlparse(proxy)
+        if parsed.scheme not in {"http", "https", "socks5", "socks5h"} or not parsed.hostname:
+            await message.answer("صيغة البروكسي غير صحيحة. استخدم http(s):// أو socks5h://host:port.")
+            return
+        import requests
+        try:
+            response = await asyncio.to_thread(
+                requests.get, ichancy_api_client.BASE_URL,
+                proxies={"http": proxy, "https": proxy}, timeout=12,
+            )
+            if response.status_code >= 500:
+                await message.answer(f"فشل اختبار البروكسي: رد الخادم HTTP {response.status_code}. لم يتم تغييره.")
+                return
+        except requests.RequestException as exc:
+            await message.answer(f"فشل اختبار البروكسي: {html.escape(str(exc)[:300])}. لم يتم تغيير الإعداد الحالي.")
+            return
+    try:
+        current = await asyncio.to_thread(ichancy_api_client._get_runtime_agent_config)
+        await asyncio.to_thread(
+            DatabaseManager.execute_query,
+            "INSERT INTO agent_runtime_config (id, username, password, email, parent_id, agent_id, proxy_url, updated_at) "
+            "VALUES (1, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP) "
+            "ON CONFLICT (id) DO UPDATE SET proxy_url = EXCLUDED.proxy_url, updated_at = CURRENT_TIMESTAMP",
+            (current.get("username") or getattr(settings, "AGENT_USERNAME", None), current.get("password") or getattr(settings, "AGENT_PASSWORD", None), current.get("email"), current.get("parent_id") or getattr(settings, "PARENT_ID", None), current.get("agent_id") or getattr(settings, "AGENT_ID", None), proxy),
+        )
+        ichancy_api_client.apply_runtime_proxy(proxy)
+        await asyncio.to_thread(
+            DatabaseManager.execute_query,
+            "UPDATE bot_settings SET ichancy_access_token = NULL, ichancy_refresh_token = NULL, ichancy_access_token_expires_at = 0 WHERE id = 1",
+        )
+        ichancy_api_client._official_access_token = None
+        ichancy_api_client._official_refresh_token = None
+        ichancy_api_client._official_access_token_expires_at = 0
+        signed_in = await asyncio.to_thread(ichancy_api_client._official_sign_in)
+        await state.clear()
+        result = "✅ تم اختبار البروكسي واعتماده، وتم تجديد جلسة الوكيل." if signed_in else "✅ البروكسي اجتاز اختبار الاتصال واعتمد. تعذر تجديد الجلسة الآن؛ ستتم المحاولة تلقائيًا."
+        await message.answer(result, reply_markup=_agent_settings_keyboard())
+    except Exception as exc:
+        logger.exception("Failed to save runtime proxy")
+        await message.answer(f"تعذر حفظ البروكسي. ({type(exc).__name__})")
