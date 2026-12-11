@@ -1,29 +1,7 @@
-"""Telegram contact-sharing helpers for one-time phone verification."""
+"""Helpers for optionally validating a Telegram contact shared by the user."""
 from __future__ import annotations
 
 import re
-
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
-
-
-def phone_request_keyboard() -> ReplyKeyboardMarkup:
-    """Request the current user's own phone using Telegram's native contact button."""
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="📱 مشاركة رقم هاتفي", request_contact=True)]],
-        resize_keyboard=True,
-        one_time_keyboard=False,
-        input_field_placeholder="اضغط الزر لمشاركة رقمك",
-    )
-
-
-def phone_request_text() -> str:
-    return (
-        "📱 <b>مشاركة رقم الهاتف مطلوبة للمتابعة</b>\n\n"
-        "اضغط زر <b>مشاركة رقم هاتفي</b> بالأسفل. لازم تشارك رقم الحساب نفسه من زر تيليغرام الرسمي؛ "
-        "ما منقبل رقم مكتوب يدوياً أو جهة اتصال لشخص آخر.\n\n"
-        "🔒 رقمك محفوظ بملفك وما بيظهر للمستخدمين الآخرين. المشرفون المصرّح لهم فقط فيهم يشوفوه عند الحاجة، "
-        "وما في خيار لتعديله أو حذفه من البوت."
-    )
 
 
 def normalize_contact_phone(phone_number: str | None) -> str | None:
