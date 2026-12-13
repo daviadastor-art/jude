@@ -10,7 +10,7 @@ import asyncio
 import urllib.parse
 import html
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from contextlib import suppress
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand, BotCommandScopeDefault
@@ -59,6 +59,7 @@ from integrations.syriatel_cash import get_shamcash_balance, get_syriatel_cash_b
 from integrations.sptoday import SPtodayRateError
 from telegram_bot.exchange_rates import refresh_usd_rates_from_sptoday
 from telegram_bot.game_logs import format_game_daily_report, send_game_log_message
+from telegram_bot.daily_reports import next_syria_midnight, report_period
 
 RENDER_EXTERNAL_URL = os.getenv("RENDER_EXTERNAL_URL", "https://ichancy100.onrender.com")
 WEBHOOK_PATH = "/webhook"
@@ -254,139 +255,288 @@ async def ensure_webhook(bot: Bot):
 # 🌟 التقرير المالي اليومي + تنبيه رصيد الكاشيرة
 # ================================================================
 
-async def generate_daily_report(bot: Bot):
-    """توليد وإرسال التقرير المالي اليومي للمشرفين."""
+async def _daily_transaction_summary(transaction_type, period_start, period_end):
+    query = """
+        SELECT
+            COUNT(*) AS request_count,
+            COUNT(*) FILTER (WHERE status IN ('approved', 'completed', 'settled')) AS successful_count,
+            COALESCE(SUM(amount) FILTER (WHERE status IN ('approved', 'completed', 'settled')), 0) AS successful_amount,
+            COUNT(*) FILTER (WHERE status = 'pending') AS pending_count,
+            COALESCE(SUM(amount) FILTER (WHERE status = 'pending'), 0) AS pending_amount,
+            COUNT(*) FILTER (WHERE status IN ('rejected', 'failed', 'cancelled')) AS unsuccessful_count,
+            COALESCE(SUM(amount) FILTER (WHERE status IN ('rejected', 'failed', 'cancelled')), 0) AS unsuccessful_amount
+        FROM transactions
+        WHERE type = %s AND created_at >= %s AND created_at < %s
+    """
+    result = await asyncio.to_thread(
+        DatabaseManager.execute_query_dict, query,
+        (transaction_type, period_start, period_end), fetch='one'
+    )
+    if result is None:
+        raise RuntimeError(f"Database returned no result for {transaction_type} daily statistics")
+    return result
+
+
+async def generate_daily_report(bot: Bot, report_date=None):
+    """إرسال تقرير اليوم السوري المكتمل (00:00 إلى 00:00) إلى المشرفين."""
     try:
-        admin_ids = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
+        report_date, period_start, period_end = report_period(report_date)
+        admin_ids = [item.strip() for item in str(
+            getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)
+        ).split(",") if item.strip()]
 
-        # جمع الإحصائيات
-        total_users = await asyncio.to_thread(repo.get_total_users_count)
-        new_users_today = await asyncio.to_thread(repo.get_new_users_today)
-        today_tx_count = await asyncio.to_thread(repo.get_today_transactions_count)
+        users_stats = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            """SELECT
+                (SELECT COUNT(*) FROM users) AS total_users,
+                (SELECT COUNT(*) FROM users WHERE created_at >= %s AND created_at < %s) AS new_users,
+                (SELECT COUNT(*) FROM users WHERE ichancy_created_at >= %s AND ichancy_created_at < %s) AS new_game_accounts,
+                (SELECT COUNT(*) FROM users WHERE NULLIF(TRIM(COALESCE(player_id, '')), '') IS NOT NULL
+                    OR NULLIF(TRIM(COALESCE(ichancy_username, '')), '') IS NOT NULL) AS linked_game_accounts""",
+            (period_start, period_end, period_start, period_end), fetch='one'
+        )
+        if users_stats is None:
+            raise RuntimeError('Database returned no user statistics row for daily report')
 
-        # إحصائيات الإيداعات اليوم
-        deposits_today = await asyncio.to_thread(DatabaseManager.execute_query_dict, """SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as total
-            FROM transactions
-            WHERE type = 'deposit_bot' AND status = 'approved'
-            AND created_at::date = CURRENT_DATE""",
-            fetch='one'
+        deposit_stats, withdrawal_stats = await asyncio.gather(
+            _daily_transaction_summary('deposit_bot', period_start, period_end),
+            _daily_transaction_summary('withdraw_bot', period_start, period_end),
         )
 
-        # إحصائيات السحوبات اليوم
-        withdrawals_today = await asyncio.to_thread(DatabaseManager.execute_query_dict, """SELECT COUNT(*) as count, COALESCE(SUM(amount), 0) as total
-            FROM transactions
-            WHERE type = 'withdraw_bot' AND status = 'approved'
-            AND created_at::date = CURRENT_DATE""",
-            fetch='one'
+        tx_count = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            "SELECT COUNT(*) AS count FROM transactions WHERE created_at >= %s AND created_at < %s",
+            (period_start, period_end), fetch='one'
         )
+        if tx_count is None:
+            raise RuntimeError('Database returned no transaction count row for daily report')
 
-        # إحصائيات الطلبات المعلقة
-        pending_deposits = await asyncio.to_thread(DatabaseManager.execute_query_dict, """SELECT COUNT(*) as count FROM transactions
-            WHERE type = 'deposit_bot' AND status = 'pending'""",
-            fetch='one'
+        # كل أنواع العمليات غير الإيداع والسحب النقديين وحركة اللعبة، حسب النوع والحالة.
+        other_activity = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            """SELECT type, status, COUNT(*) AS count
+                FROM transactions
+                WHERE created_at >= %s AND created_at < %s
+                  AND type NOT IN ('deposit_bot', 'withdraw_bot', 'deposit_to_game', 'withdraw_from_game')
+                GROUP BY type, status ORDER BY type, status""",
+            (period_start, period_end), fetch='all'
         )
-        pending_withdrawals = await asyncio.to_thread(DatabaseManager.execute_query_dict, """SELECT COUNT(*) as count FROM transactions
-            WHERE type = 'withdraw_bot' AND status = 'pending'""",
-            fetch='one'
+        if other_activity is None:
+            raise RuntimeError('Database returned no other-activity result for daily report')
+
+        review_activity = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            """SELECT type, status, COUNT(*) AS count
+                FROM transactions
+                WHERE reviewed_at >= %s AND reviewed_at < %s
+                GROUP BY type, status ORDER BY type, status""",
+            (period_start, period_end), fetch='all'
         )
+        if review_activity is None:
+            raise RuntimeError('Database returned no review-activity result for daily report')
 
-        # إجمالي رصيد البوت
-        total_bot_balance = await _get_total_bot_balance_cached()
+        payment_methods = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            """SELECT type, COALESCE(payment_method, 'غير محدد') AS method,
+                    COUNT(*) AS count,
+                    COUNT(*) FILTER (WHERE status IN ('approved', 'completed', 'settled')) AS successful_count,
+                    COALESCE(SUM(amount) FILTER (WHERE status IN ('approved', 'completed', 'settled')), 0) AS successful_amount
+                FROM transactions
+                WHERE type IN ('deposit_bot', 'withdraw_bot') AND created_at >= %s AND created_at < %s
+                GROUP BY type, payment_method ORDER BY type, payment_method""",
+            (period_start, period_end), fetch='all'
+        )
+        if payment_methods is None:
+            raise RuntimeError('Database returned no payment-method result for daily report')
 
-        # رصيد الكاشيرة
-        bot_settings = await asyncio.to_thread(repo.get_bot_settings)
-        agent_balance = int(bot_settings.get('agent_balance', 0))
+        current_pending = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            """SELECT type, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount
+                FROM transactions WHERE status = 'pending' AND type IN ('deposit_bot', 'withdraw_bot')
+                GROUP BY type""",
+            fetch='all'
+        )
+        if current_pending is None:
+            raise RuntimeError('Database returned no pending-queue result for daily report')
+        current_pending = {row.get('type'): row for row in current_pending}
 
         game_stats = await asyncio.to_thread(
             DatabaseManager.execute_query_dict,
-            """SELECT
-                (SELECT COUNT(*) FROM users WHERE created_at::date = CURRENT_DATE) AS new_players,
-                (SELECT COUNT(DISTINCT user_telegram_id) FROM transactions
-                 WHERE type IN ('deposit_to_game', 'withdraw_from_game')
-                   AND status IN ('completed', 'approved') AND created_at::date = CURRENT_DATE) AS active_players,
-                (SELECT COUNT(*) FROM users WHERE ichancy_created_at::date = CURRENT_DATE) AS accounts_created_today,
-                (SELECT COUNT(*) FROM users WHERE NULLIF(TRIM(COALESCE(player_id, '')), '') IS NOT NULL
+            """WITH bounds AS (SELECT %s::timestamptz AS start_at, %s::timestamptz AS end_at)
+                SELECT
+                  (SELECT COUNT(*) FROM users u, bounds b WHERE u.created_at >= b.start_at AND u.created_at < b.end_at) AS new_players,
+                  (SELECT COUNT(DISTINCT t.user_telegram_id) FROM transactions t, bounds b
+                    WHERE t.type IN ('deposit_to_game', 'withdraw_from_game')
+                    AND t.status IN ('completed', 'approved') AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS active_players,
+                  (SELECT COUNT(*) FROM users u, bounds b WHERE u.ichancy_created_at >= b.start_at AND u.ichancy_created_at < b.end_at) AS accounts_created_today,
+                  (SELECT COUNT(*) FROM users WHERE NULLIF(TRIM(COALESCE(player_id, '')), '') IS NOT NULL
                     OR NULLIF(TRIM(COALESCE(ichancy_username, '')), '') IS NOT NULL) AS accounts_total,
-                (SELECT COUNT(*) FROM transactions WHERE type = 'deposit_to_game'
-                    AND status IN ('completed', 'approved') AND created_at::date = CURRENT_DATE) AS game_load_count,
-                (SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type = 'deposit_to_game'
-                    AND status IN ('completed', 'approved') AND created_at::date = CURRENT_DATE) AS game_load_amount,
-                (SELECT COUNT(*) FROM transactions WHERE type = 'withdraw_from_game'
-                    AND status IN ('completed', 'approved') AND created_at::date = CURRENT_DATE) AS game_withdraw_count,
-                (SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type = 'withdraw_from_game'
-                    AND status IN ('completed', 'approved') AND created_at::date = CURRENT_DATE) AS game_withdraw_amount,
-                (SELECT COUNT(*) FROM transactions WHERE type IN ('deposit_to_game', 'withdraw_from_game')
-                    AND status IN ('completed', 'approved') AND created_at::date = CURRENT_DATE
-                    AND amount >= 1000000) AS large_game_operations,
-                (SELECT COUNT(*) FROM transactions WHERE type = 'deposit_to_game' AND status = 'pending') AS pending_game_load_count,
-                (SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type = 'deposit_to_game' AND status = 'pending') AS pending_game_load_amount,
-                (SELECT COALESCE(SUM(bot_balance), 0) FROM users) AS player_wallet_balance,
-                (SELECT COALESCE(SUM(game_balance), 0) FROM users) AS game_wallet_balance""",
-            fetch='one'
-        ) or {}
+                  (SELECT COUNT(*) FROM transactions t, bounds b WHERE t.type = 'deposit_to_game'
+                    AND t.status IN ('completed', 'approved') AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS game_load_count,
+                  (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t, bounds b WHERE t.type = 'deposit_to_game'
+                    AND t.status IN ('completed', 'approved') AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS game_load_amount,
+                  (SELECT COUNT(*) FROM transactions t, bounds b WHERE t.type = 'withdraw_from_game'
+                    AND t.status IN ('completed', 'approved') AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS game_withdraw_count,
+                  (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t, bounds b WHERE t.type = 'withdraw_from_game'
+                    AND t.status IN ('completed', 'approved') AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS game_withdraw_amount,
+                  (SELECT COUNT(*) FROM transactions t, bounds b WHERE t.type IN ('deposit_to_game', 'withdraw_from_game')
+                    AND t.status IN ('completed', 'approved') AND t.created_at >= b.start_at AND t.created_at < b.end_at
+                    AND t.amount >= 1000000) AS large_game_operations,
+                  (SELECT COUNT(*) FROM transactions t, bounds b WHERE t.type = 'deposit_to_game'
+                    AND t.status = 'pending' AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS pending_game_load_count,
+                  (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t, bounds b WHERE t.type = 'deposit_to_game'
+                    AND t.status = 'pending' AND t.created_at >= b.start_at AND t.created_at < b.end_at) AS pending_game_load_amount,
+                  (SELECT COALESCE(SUM(bot_balance), 0) FROM users) AS player_wallet_balance,
+                  (SELECT COALESCE(SUM(game_balance), 0) FROM users) AS game_wallet_balance""",
+            (period_start, period_end), fetch='one'
+        )
+        if game_stats is None:
+            raise RuntimeError('Database returned no game statistics row for daily report')
+
+        bot_settings = await asyncio.to_thread(repo.get_bot_settings) or {}
+        agent_balance = bot_settings.get('agent_balance')
         try:
             game_stats['agent_balance'] = await ichancy_api_client.get_admin_balance()
         except Exception as balance_error:
             game_stats['agent_balance'] = None
             logger.warning("Could not read live iChancy balance for game report: %s", balance_error)
 
-        # حساب صافي الربح التقريبي
-        deposit_total = float(deposits_today.get('total', 0)) if deposits_today else 0
-        withdraw_total = float(withdrawals_today.get('total', 0)) if withdrawals_today else 0
-        net_profit = deposit_total - withdraw_total
-
-        # بناء التقرير
-        report_text = (
-            "📊 <b>ملخّص اليوم المالي</b>\n\n"
-            "إليك أبرز أرقام المستخدمين وحركة المعاملات والأرصدة لهذا اليوم.\n"
-            f"• 🗓️ التاريخ: <code>{datetime.now().strftime('%Y-%m-%d')}</code>\n\n"
-
-            "👥 <b>المستخدمون</b>\n"
-            f"├─ 📈 إجمالي المسجلين: <code>{total_users:,}</code>\n"
-            f"└─ 🌟 جدد اليوم: <code>{new_users_today}</code>\n\n"
-
-            "💳 <b>الإيداعات اليوم</b>\n"
-            f"├─ 📨 عدد الطلبات: <code>{deposits_today.get('count', 0) if deposits_today else 0}</code>\n"
-            f"└─ 💳 إجمالي المبالغ: <code>{deposit_total:,.0f} SYP</code>\n\n"
-
-            "📤 <b>السحوبات اليوم</b>\n"
-            f"├─ 📬 عدد الطلبات: <code>{withdrawals_today.get('count', 0) if withdrawals_today else 0}</code>\n"
-            f"└─ 💳 إجمالي المبالغ: <code>{withdraw_total:,.0f} SYP</code>\n\n"
-
-            "📈 <b>صافي الحركة</b>\n"
-            f"├─ 🪙 صافي اليوم: <code>{net_profit:,.0f} SYP</code>\n"
-            f"{'├─ ✔️ ربح' if net_profit > 0 else '├─ ⛔ خسارة'}: <code>{abs(net_profit):,.0f} SYP</code>\n"
-            f"└─ 🔁 معاملات اليوم: <code>{today_tx_count}</code>\n\n"
-
-            "🏦 <b>الأرصدة</b>\n"
-            f"├─ 🏛️ رصيد البوت (المستخدمين): <code>{total_bot_balance:,} SYP</code>\n"
-            f"└─ 🕹️ رصيد الكاشيرة: <code>{agent_balance:,} ل.س جديدة</code>\n\n"
-
-            "⏳ <b>الطلبات بانتظار المراجعة</b>\n"
-            f"├─ 📨 إيداعات معلقة: <code>{pending_deposits.get('count', 0) if pending_deposits else 0}</code>\n"
-            f"└─ 📬 سحوبات معلقة: <code>{pending_withdrawals.get('count', 0) if pending_withdrawals else 0}</code>\n\n"
-
-            "✨ <i>تقرير تلقائي من Jude Robert</i>"
+        bot_balance_row = await asyncio.to_thread(
+            DatabaseManager.execute_query_dict,
+            "SELECT COALESCE(SUM(bot_balance), 0) AS total_balance FROM users",
+            fetch='one'
         )
+        if bot_balance_row is None:
+            raise RuntimeError('Database returned no current bot-balance row for daily report')
+        total_bot_balance = bot_balance_row.get('total_balance')
 
-        # إرسال التقرير للمشرفين
-        for admin_id in admin_ids:
+        def num(value):
             try:
-                await bot.send_message(chat_id=admin_id, text=report_text, parse_mode="HTML")
-                logger.info(f"✔️ Daily report sent to admin {admin_id}")
-            except Exception as e:
-                logger.warning(f"Failed to send daily report to {admin_id}: {e}")
+                return f"{int(value or 0):,}"
+            except (TypeError, ValueError, OverflowError):
+                return "0"
 
-        # التقرير المالي الشامل يبقى خاصاً بالإداريين؛ مجموعة اللعبة تتلقى
-        # تقريراً منفصلاً لا يحتوي مبالغ الإيداعات أو السحوبات المالية.
-        game_report = format_game_daily_report(
-            game_stats, datetime.now().strftime('%Y-%m-%d')
+        def money(value):
+            try:
+                amount = Decimal(str(value or 0))
+                return f"{amount:,.0f}" if amount == amount.to_integral_value() else f"{amount:,.2f}"
+            except (InvalidOperation, TypeError, ValueError, OverflowError):
+                return "0"
+
+        def label_type(value):
+            labels = {
+                'deposit_bot': 'إيداع نقدي', 'withdraw_bot': 'سحب نقدي',
+                'deposit_to_game': 'شحن اللعبة', 'withdraw_from_game': 'سحب من اللعبة',
+                'bonus_to_game': 'تحويل بونص للعبة', 'affiliate_to_bot': 'تحويل أرباح إحالة',
+                'admin_balance_adjustment': 'تعديل رصيد إداري',
+            }
+            return labels.get(str(value), html.escape(str(value or 'غير معروف')))
+
+        status_labels = {
+            'approved': 'مقبولة', 'completed': 'مكتملة', 'settled': 'مسوّاة',
+            'pending': 'معلّقة', 'rejected': 'مرفوضة', 'failed': 'فاشلة',
+            'cancelled': 'ملغاة', 'processing': 'قيد التنفيذ',
+        }
+        deposit_amount = Decimal(str(deposit_stats.get('successful_amount') or 0))
+        withdrawal_amount = Decimal(str(withdrawal_stats.get('successful_amount') or 0))
+        net_cash_flow = deposit_amount - withdrawal_amount
+
+        deposit_line = (
+            f"├─ الطلبات المنشأة: <code>{num(deposit_stats.get('request_count'))}</code>\n"
+            f"├─ المقبولة: <code>{num(deposit_stats.get('successful_count'))} • {money(deposit_stats.get('successful_amount'))} ل.س</code>\n"
+            f"├─ قيد المراجعة: <code>{num(deposit_stats.get('pending_count'))} • {money(deposit_stats.get('pending_amount'))} ل.س</code>\n"
+            f"└─ مرفوضة/فاشلة/ملغاة: <code>{num(deposit_stats.get('unsuccessful_count'))} • {money(deposit_stats.get('unsuccessful_amount'))} ل.س</code>"
         )
+        withdrawal_line = (
+            f"├─ الطلبات المنشأة: <code>{num(withdrawal_stats.get('request_count'))}</code>\n"
+            f"├─ المقبولة: <code>{num(withdrawal_stats.get('successful_count'))} • {money(withdrawal_stats.get('successful_amount'))} ل.س</code>\n"
+            f"├─ قيد المراجعة: <code>{num(withdrawal_stats.get('pending_count'))} • {money(withdrawal_stats.get('pending_amount'))} ل.س</code>\n"
+            f"└─ مرفوضة/فاشلة/ملغاة: <code>{num(withdrawal_stats.get('unsuccessful_count'))} • {money(withdrawal_stats.get('unsuccessful_amount'))} ل.س</code>"
+        )
+
+        payment_lines = []
+        for row in payment_methods:
+            transaction_name = 'إيداع' if row.get('type') == 'deposit_bot' else 'سحب'
+            payment_lines.append(
+                f"• {transaction_name} / {html.escape(str(row.get('method') or 'غير محدد'))}: "
+                f"{num(row.get('count'))} طلب، {num(row.get('successful_count'))} مقبول، "
+                f"{money(row.get('successful_amount'))} ل.س"
+            )
+        review_lines = [
+            f"• {label_type(row.get('type'))} — {status_labels.get(str(row.get('status')), html.escape(str(row.get('status') or 'غير معروف')))}: "
+            f"{num(row.get('count'))} عملية"
+            for row in review_activity
+        ]
+        other_lines = [
+            f"• {label_type(row.get('type'))} — {status_labels.get(str(row.get('status')), html.escape(str(row.get('status') or 'غير معروف')))}: "
+            f"{num(row.get('count'))} عملية"
+            for row in other_activity
+        ]
+        payment_section = "\n".join(payment_lines) if payment_lines else "• لا توجد طلبات إيداع أو سحب خلال الفترة."
+        review_section = "\n".join(review_lines) if review_lines else "• لا توجد قرارات مسجلة خلال الفترة."
+        other_section = "\n".join(other_lines) if other_lines else "• لا توجد أنواع عمليات أخرى خلال الفترة."
+
+        current_deposit_count = current_pending.get('deposit_bot', {}).get('count', 0)
+        current_withdrawal_count = current_pending.get('withdraw_bot', {}).get('count', 0)
+        report_text = (
+            "📊 <b>التقرير المالي اليومي — اليوم السوري المكتمل</b>\n"
+            f"🗓️ الفترة: <code>{report_date} 00:00 → {report_date + timedelta(days=1)} 00:00</code> بتوقيت <code>Asia/Damascus</code>\n"
+            "(النهاية غير مشمولة؛ كل الأرقام التالية تخص الفترة أعلاه ما لم يُذكر أنها رصيد حالي.)\n\n"
+            "👥 <b>المستخدمون والحسابات</b>\n"
+            f"├─ إجمالي المستخدمين المسجلين حاليًا: <code>{num(users_stats.get('total_users'))}</code>\n"
+            f"├─ مستخدمون جدد خلال اليوم: <code>{num(users_stats.get('new_users'))}</code>\n"
+            f"├─ حسابات iChancy الجديدة: <code>{num(users_stats.get('new_game_accounts'))}</code>\n"
+            f"└─ إجمالي الحسابات المرتبطة: <code>{num(users_stats.get('linked_game_accounts'))}</code>\n\n"
+            "💳 <b>طلبات الإيداع النقدي المنشأة خلال اليوم</b>\n" + deposit_line + "\n\n"
+            "📤 <b>طلبات السحب النقدي المنشأة خلال اليوم</b>\n" + withdrawal_line + "\n\n"
+            "📈 <b>صافي التدفق النقدي المقبول</b>\n"
+            f"• الإيداعات المقبولة ناقص السحوبات المقبولة: <code>{money(net_cash_flow)} ل.س</code>\n"
+            f"• إجمالي سجلات المعاملات المنشأة اليوم (كل الأنواع والحالات): <code>{num(tx_count.get('count'))}</code>\n\n"
+            "💱 <b>تفصيل الإيداع والسحب حسب طريقة الدفع</b>\n" + payment_section + "\n\n"
+            "🎮 <b>حركة اللعبة خلال اليوم</b>\n"
+            f"├─ اللاعبون النشطون على اللعبة: <code>{num(game_stats.get('active_players'))}</code>\n"
+            f"├─ شحن اللعبة المكتمل: <code>{num(game_stats.get('game_load_count'))} عملية • {money(game_stats.get('game_load_amount'))} ل.س</code>\n"
+            f"├─ السحب من اللعبة المكتمل: <code>{num(game_stats.get('game_withdraw_count'))} عملية • {money(game_stats.get('game_withdraw_amount'))} ل.س</code>\n"
+            f"├─ شحن لعبة معلّق أُنشئ اليوم: <code>{num(game_stats.get('pending_game_load_count'))} • {money(game_stats.get('pending_game_load_amount'))} ل.س</code>\n"
+            f"└─ عمليات لعبة كبيرة (≥ 1,000,000): <code>{num(game_stats.get('large_game_operations'))}</code>\n\n"
+            "🧾 <b>قرارات المراجعة التي نُفذت اليوم</b>\n" + review_section + "\n\n"
+            "🧩 <b>بقية أنواع العمليات وحالاتها</b>\n" + other_section + "\n\n"
+            "⏳ <b>طلبات الإيداع والسحب المعلّقة الآن (رصيد قائمة الانتظار)</b>\n"
+            f"├─ إيداعات معلّقة حاليًا: <code>{num(current_deposit_count)} • {money(current_pending.get('deposit_bot', {}).get('amount'))} ل.س</code>\n"
+            f"└─ سحوبات معلّقة حاليًا: <code>{num(current_withdrawal_count)} • {money(current_pending.get('withdraw_bot', {}).get('amount'))} ل.س</code>\n\n"
+            "🏦 <b>الأرصدة الحالية وقت إعداد التقرير — ليست حركة اليوم</b>\n"
+            f"├─ مجموع أرصدة المستخدمين في البوت: <code>{money(total_bot_balance)} ل.س</code>\n"
+            f"├─ مجموع أرصدة اللعبة المسجلة للمستخدمين: <code>{money(game_stats.get('game_wallet_balance'))} ل.س</code>\n"
+            f"└─ رصيد وكيل الكاشيرة المحفوظ: <code>{money(agent_balance) if agent_balance is not None else 'غير متاح'} ل.س</code>\n\n"
+            f"✨ <i>تقرير تلقائي من {html.escape('Jude Robert')}</i>"
+        )
+
+        # Telegram محدود بـ 4096 حرفاً؛ نقسم على حدود الأسطر مع ترك هامش آمن لـ UTF-16.
+        chunks = []
+        current_chunk = ""
+        for line in report_text.splitlines():
+            candidate = f"{current_chunk}\n{line}" if current_chunk else line
+            if len(candidate) > 3800 and current_chunk:
+                chunks.append(current_chunk)
+                current_chunk = line
+            else:
+                current_chunk = candidate
+        if current_chunk:
+            chunks.append(current_chunk)
+
+        for admin_id in admin_ids:
+            for chunk_index, chunk in enumerate(chunks, start=1):
+                try:
+                    await bot.send_message(chat_id=admin_id, text=chunk, parse_mode="HTML")
+                    logger.info("Daily report part %s/%s sent to admin %s", chunk_index, len(chunks), admin_id)
+                except Exception as exc:
+                    logger.warning("Failed to send daily report to admin %s: %s", admin_id, exc)
+
+        game_report = format_game_daily_report(game_stats, report_date.isoformat())
         await send_game_log_message(bot, game_report)
 
     except Exception as e:
-        logger.error(f"⛔ Daily report generation error: {e}", exc_info=True)
-
+        logger.error("⛔ Daily report generation error: %s", e, exc_info=True)
 
 async def check_agent_balance_and_alert(bot: Bot):
     """فحص رصيد الكاشيرة وإرسال تنبيه إذا كان منخفضاً."""
@@ -460,44 +610,35 @@ async def check_agent_balance_and_alert(bot: Bot):
 
 
 async def daily_report_scheduler(bot: Bot):
-    """مجدول التقرير المالي اليومي - يرسل التقرير في الساعة المحددة."""
-    logger.info("📈 Daily report scheduler initialized.")
+    """إرسال تقرير اليوم السوري المكتمل عند منتصف الليل بتوقيت دمشق."""
+    logger.info("📈 Daily report scheduler initialized for Asia/Damascus midnight.")
 
     while True:
         try:
-            now = datetime.now()
-            report_hour = getattr(settings, 'DAILY_REPORT_HOUR', 8)
+            now_utc = datetime.now(timezone.utc)
+            next_report_local = next_syria_midnight(now_utc)
+            wait_seconds = (next_report_local.astimezone(timezone.utc) - now_utc).total_seconds()
             report_enabled = getattr(settings, 'DAILY_REPORT_ENABLED', True)
+            logger.info(
+                "📈 Next daily report at %s Asia/Damascus (in %.2f hours)",
+                next_report_local.strftime('%Y-%m-%d %H:%M'), max(0, wait_seconds) / 3600
+            )
+            await asyncio.sleep(max(1, wait_seconds))
 
-            # حساب الوقت المتبقي حتى موعد التقرير التالي
-            if now.hour < report_hour:
-                # التقرير اليوم لم يرسل بعد
-                next_report = now.replace(hour=report_hour, minute=0, second=0, microsecond=0)
-            else:
-                # التقرير سيُرسل غداً
-                next_report = (now + timedelta(days=1)).replace(hour=report_hour, minute=0, second=0, microsecond=0)
-
-            wait_seconds = (next_report - now).total_seconds()
-            logger.info(f"📈 Next daily report in {wait_seconds/3600:.1f} hours (at {next_report.strftime('%Y-%m-%d %H:%M')})")
-
-            # انتظار حتى موعد التقرير
-            await asyncio.sleep(wait_seconds)
-
-            # إرسال التقرير إذا كان مفعلاً
             if report_enabled:
-                logger.info("📈 Generating daily financial report...")
+                logger.info("📈 Generating completed Syria-day financial report...")
                 await generate_daily_report(bot)
+            else:
+                logger.info("Daily report is disabled by DAILY_REPORT_ENABLED.")
 
-            # فحص رصيد الكاشيرة (يتم فحصه مرتين يومياً: مع التقرير وفي منتصف النهار)
             await check_agent_balance_and_alert(bot)
 
         except asyncio.CancelledError:
             logger.info("⛔ Daily report scheduler cancelled.")
             raise
         except Exception as e:
-            logger.error(f"⛔ Daily report scheduler error: {e}", exc_info=True)
-            await asyncio.sleep(60)  # إعادة المحاولة بعد دقيقة
-
+            logger.error("⛔ Daily report scheduler error: %s", e, exc_info=True)
+            await asyncio.sleep(60)
 
 async def database_backup_scheduler(bot: Bot):
     """ينفذ النسخ الدوري المحفوظ في bot_settings دون الحاجة إلى Mini App."""

@@ -44,10 +44,8 @@ FORCE_SUBSCRIPTION_INVITE_URL = os.getenv(
     'https://t.me/Jude_1Jude'
 ).strip()
 
-# 🆕 إعدادات التقرير اليومي
-# ملاحظة: Render يستخدم UTC (غرينتش)
-# الساعة 5 صباحاً UTC = الساعة 8 صباحاً بتوقيت سوريا (UTC+3)
-DAILY_REPORT_HOUR = int(os.getenv('DAILY_REPORT_HOUR', '5'))
+# إعدادات التقرير اليومي
+# التقرير يرسل عند 00:00 Asia/Damascus، ويُضبط الجدول داخل telegram_bot.daily_reports.
 DAILY_REPORT_ENABLED = os.getenv('DAILY_REPORT_ENABLED', 'true').lower() == 'true'
 
 # 🆕 حد التنبيه لرصيد الكاشيرة (ل.س جديدة)
