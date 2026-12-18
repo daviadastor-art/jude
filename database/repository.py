@@ -1880,6 +1880,9 @@ def get_transaction_stats_for_user(telegram_id):
 
 # ==================== بطاقات الهدايا ====================
 
+ADMIN_GIFT_CODE_MIN_AMOUNT = 10
+ADMIN_GIFT_CODE_MAX_AMOUNT = 200
+
 def create_gift(sender_id, amount, code, receiver_id=None):
     """إنشاء كود إهداء رصيد من مستخدم لمستخدم بشكل ذري وآمن.
 
@@ -1962,8 +1965,8 @@ def create_bot_gift(admin_id, amount, code):
     sender_telegram_id يكون بصيغة ADMIN:<id> للتمييز عن إهداء المستخدمين.
     """
     amount_int = int(amount)
-    if amount_int <= 0:
-        return False, "قيمة كود الهدية غير صالحة."
+    if not (ADMIN_GIFT_CODE_MIN_AMOUNT <= amount_int <= ADMIN_GIFT_CODE_MAX_AMOUNT):
+        return False, "قيمة كود هدية الأدمن يجب أن تكون بين 10 و200 ل.س جديدة."
 
     query = """
     INSERT INTO gifts (sender_telegram_id, receiver_telegram_id, code, amount, is_redeemed)
@@ -2087,7 +2090,7 @@ def get_gift_campaign_codes(campaign_id):
 def create_admin_game_code_batch(admin_id, code_count, amount, users_per_code):
     """Create unique game-credit codes; value is reserved for the next successful game top-up."""
     count, amount_int, uses = int(code_count), int(amount), int(users_per_code)
-    if not (1 <= count <= 100 and 1 <= amount_int <= 10_000_000 and 1 <= uses <= 1000):
+    if not (1 <= count <= 100 and ADMIN_GIFT_CODE_MIN_AMOUNT <= amount_int <= ADMIN_GIFT_CODE_MAX_AMOUNT and 1 <= uses <= 1000):
         return {'ok': False, 'reason': 'invalid_values'}
     total_budget = count * amount_int * uses
     if total_budget > 1_000_000_000:
@@ -2213,6 +2216,10 @@ def get_campaign_code_info(code):
         """
         SELECT cc.id AS code_id, cc.code, cc.campaign_id, c.name AS campaign_name,
                c.reward_type, c.reward_amount, c.reward_amount AS amount,
+               cc.max_redemptions AS code_max_redemptions,
+               cc.redemptions_count AS code_redemptions_count,
+               GREATEST(cc.max_redemptions - cc.redemptions_count, 0) AS code_remaining_uses,
+               cc.is_active AS code_is_active,
                ('CAMPAIGN:' || c.id::text) AS sender_telegram_id, c.status, c.ends_at
         FROM gift_campaign_codes cc JOIN gift_campaigns c ON c.id=cc.campaign_id
         WHERE UPPER(cc.code)=UPPER(%s)

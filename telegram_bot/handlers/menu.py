@@ -35,6 +35,7 @@ from telegram_bot.keyboards.inline import (
 )
 from telegram_bot.button_editor import make_keyboard_markup as InlineKeyboardMarkup
 from telegram_bot.game_logs import send_game_log_message
+from telegram_bot.gift_code_messages import format_code_redemption_alert
 from telegram_bot.deposit_audit import build_deposit_audit_block
 
 router = Router()
@@ -4275,28 +4276,47 @@ async def process_gift_redeem(message: Message, state: FSMContext):
     if success:
         try:
             user = await asyncio.to_thread(repo.get_user, str(message.from_user.id)) or {}
-            username = user.get('telegram_username') or message.from_user.username or '—'
-            gift_data = await asyncio.to_thread(repo.get_gift_by_code, code) or await asyncio.to_thread(repo.get_campaign_code_info, code) or {}
-            sender_id = gift_data.get('sender_telegram_id', 'Unknown')
-            amount = gift_data.get('amount', 0)
+            player_name = message.from_user.full_name or message.from_user.first_name or '—'
+            player_username = message.from_user.username or user.get('telegram_username') or ''
+            gift_data = await asyncio.to_thread(repo.get_gift_by_code, code)
+            if not gift_data:
+                gift_data = await asyncio.to_thread(repo.get_campaign_code_info, code) or {}
+            sender_id = gift_data.get('sender_telegram_id', 'غير معروف')
+            amount = int(gift_data.get('amount') or gift_data.get('reward_amount') or 0)
             normalized_code = str(code).strip().upper()
-            if normalized_code.startswith('JUDE-PLAY-'):
-                type_label = "🎟️ رصيد مقيّد لشحن اللعبة فقط"
-            elif normalized_code.startswith(('JUDE-BONUS-', 'CAESAR-BONUS-')):
-                type_label = "🧧 بونص لعب غير قابل للسحب"
+            if normalized_code.startswith(('JUDE-PLAY-', 'MEGA-PLAY-')):
+                type_label = "رصيد مقيّد لشحن iChancy"
+            elif normalized_code.startswith(('JUDE-BONUS-', 'MEGA-BONUS-', 'CAESAR-BONUS-')) or gift_data.get('reward_type') == 'bonus':
+                type_label = "رصيد مكافآت اللعب غير القابل للسحب"
             else:
-                type_label = "💳 كاش قابل للسحب"
-            await send_game_log_message(
-                message.bot,
-                "🎟️ <b>تم استرداد كود هدية جديد!</b>\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                f"🧑‍💼 <b>المسترد:</b> @{username} (<code>{message.from_user.id}</code>)\n"
-                f"🏷️ <b>نوع الهدية:</b> <code>{type_label}</code>\n"
-                f"🎟️ <b>الكود:</b> <code>{code}</code>\n"
-                f"🪙 <b>القيمة:</b> <code>{amount:,} ل.س جديدة</code>\n"
-                f"✨ <b>المُصدر:</b> <code>{sender_id}</code>\n"
-                f"⏰ <b>الوقت:</b> {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+                type_label = "رصيد البوت النقدي"
+            total_uses = int(
+                gift_data.get('code_max_redemptions')
+                or gift_data.get('max_redemptions')
+                or 1
             )
+            recorded_uses = gift_data.get('code_redemptions_count')
+            if recorded_uses is None:
+                recorded_uses = gift_data.get('redemptions_count')
+            if recorded_uses is None:
+                recorded_uses = 1 if gift_data.get('is_redeemed') else 0
+            remaining_uses = max(0, total_uses - int(recorded_uses or 0))
+            game_username = user.get('ichancy_username') or user.get('player_id') or ''
+            redeemed_at = repo.get_syria_now().strftime('%Y-%m-%d %H:%M:%S')
+            alert_text = format_code_redemption_alert(
+                code=normalized_code,
+                player_name=player_name,
+                player_username=player_username,
+                player_id=message.from_user.id,
+                game_username=game_username,
+                amount=amount,
+                reward_label=type_label,
+                issuer=sender_id,
+                total_uses=total_uses,
+                remaining_uses=remaining_uses,
+                redeemed_at=redeemed_at,
+            )
+            await send_game_log_message(message.bot, alert_text)
         except Exception as log_err:
             logger.warning(f"Failed to log gift redemption: {log_err}")
 

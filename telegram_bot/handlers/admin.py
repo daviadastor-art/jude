@@ -15,6 +15,7 @@ from aiogram.fsm.state import State, StatesGroup
 from config import settings
 from config.currency import format_new
 import database.repository as repo
+from telegram_bot.gift_code_messages import format_single_code_announcement, format_game_code_batch_announcements
 from ichancy_api.client import ichancy_api_client
 from database.connection import DatabaseManager
 from integrations.syriatel_cash import (
@@ -3484,7 +3485,7 @@ async def adm_bot_gift_type_callback(callback: CallbackQuery, state: FSMContext)
     await safe_edit_text(
         callback.message,
         f"🎟️ <b>إنشاء كود {label}</b>\n\n"
-        f"أرسل قيمة الكود بالليرة السورية. مثال: <code>50000</code>\n\n"
+        f"أرسل قيمة الكود بالليرة السورية الجديدة بين <code>{repo.ADMIN_GIFT_CODE_MIN_AMOUNT}</code> و<code>{repo.ADMIN_GIFT_CODE_MAX_AMOUNT}</code>.\n\n"
         f"سيتم إنشاء كود يبدأ بـ: <code>{prefix}</code>",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [premium_button(text="↩️ اختيار نوع آخر", callback_data="adm_create_bot_gift")]
@@ -3500,17 +3501,18 @@ async def process_bot_gift_amount(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state):
         return
 
-    text = (message.text or '').strip().replace(',', '')
+    text = (message.text or '').strip().replace(',', '').replace('٬', '').replace('،', '')
     try:
         amount = int(text)
-        if amount <= 0:
+        if not (repo.ADMIN_GIFT_CODE_MIN_AMOUNT <= amount <= repo.ADMIN_GIFT_CODE_MAX_AMOUNT):
             raise ValueError
-    except ValueError:
-        await message.answer("⚠️ <b>المبلغ غير صحيح</b>\n\nأدخل مبلغاً بالأرقام فقط، مثل <code>50000</code>.", parse_mode="HTML")
-        return
-
-    if amount < 1000:
-        await message.answer("⚠️ <b>قيمة الكود أقل من الحد الأدنى</b>\n\nالحد الأدنى لكود الهدية هو <code>1,000 SYP</code>.", parse_mode="HTML")
+    except (ValueError, TypeError):
+        await message.answer(
+            "⚠️ <b>قيمة الكود غير صحيحة</b>\n\n"
+            f"أدخل مبلغاً صحيحاً بين <code>{repo.ADMIN_GIFT_CODE_MIN_AMOUNT}</code> و"
+            f"<code>{repo.ADMIN_GIFT_CODE_MAX_AMOUNT}</code> ل.س جديدة.",
+            parse_mode="HTML",
+        )
         return
 
     data = await state.get_data()
@@ -3529,7 +3531,7 @@ async def process_bot_gift_amount(message: Message, state: FSMContext):
         "✔️ <b>تم إنشاء كود هدية من المشرف بنجاح!</b>\n\n"
         f"🏷️ <b>النوع:</b> <code>{type_label}</code>\n"
         f"🎟️ <b>الكود:</b> <code>{code}</code>\n"
-        f"🪙 <b>القيمة:</b> <code>{amount:,} SYP</code>\n"
+        f"🪙 <b>القيمة:</b> <code>{amount:,} ل.س جديدة</code>\n"
         "🔁 <b>عدد الاستخدامات:</b> مرة واحدة فقط\n\n"
         "يمكنك الآن إرسال هذا الكود للمستخدم المطلوب أو نشره في القناة."
     )
@@ -3542,12 +3544,19 @@ async def process_bot_gift_amount(message: Message, state: FSMContext):
         parse_mode="HTML"
     )
 
+    # رسالة منفصلة وجاهزة للنسخ/المشاركة؛ يبقى ملخص الأدمن وأزراره كما هما.
+    await message.answer(
+        "📣 <b>رسالة جاهزة للمشاركة</b>\n\n" +
+        format_single_code_announcement(code, amount, gift_type),
+        parse_mode="HTML",
+    )
+
     await send_log_message(
         message.bot,
         "🎟️ <b>إنشاء كود هدية من البوت</b>\n\n"
         f"✨ الأدمن: <code>{message.from_user.id}</code>\n"
         f"🎟️ الكود: <code>{code}</code>\n"
-        f"🪙 القيمة: <code>{amount:,} SYP</code>"
+        f"🪙 القيمة: <code>{amount:,} ل.س جديدة</code>"
     )
     await state.clear()
 
@@ -3588,7 +3597,7 @@ async def admin_game_codes_count_message(message: Message, state: FSMContext):
         return
     await state.update_data(game_codes_count=count)
     await message.answer(
-        f"✅ العدد: <b>{count}</b> كود.\n\nأدخل قيمة كل كود بالليرة السورية الجديدة (من <code>1</code> إلى <code>10,000,000</code>).",
+        f"✅ العدد: <b>{count}</b> كود.\n\nأدخل قيمة كل كود بالليرة السورية الجديدة (من <code>{repo.ADMIN_GIFT_CODE_MIN_AMOUNT}</code> إلى <code>{repo.ADMIN_GIFT_CODE_MAX_AMOUNT}</code>).",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[premium_button(text="⛔ إلغاء", callback_data="adm_game_codes_cancel")]]),
         parse_mode="HTML",
     )
@@ -3600,9 +3609,9 @@ async def admin_game_codes_amount_message(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state):
         return
     try:
-        amount = _admin_code_number(message.text, 1, 10_000_000)
+        amount = _admin_code_number(message.text, repo.ADMIN_GIFT_CODE_MIN_AMOUNT, repo.ADMIN_GIFT_CODE_MAX_AMOUNT)
     except (ValueError, TypeError):
-        await message.answer("⚠️ أدخل قيمة صحيحة بين <code>1</code> و<code>10,000,000</code>.", parse_mode="HTML")
+        await message.answer(f"⚠️ أدخل قيمة صحيحة بين <code>{repo.ADMIN_GIFT_CODE_MIN_AMOUNT}</code> و<code>{repo.ADMIN_GIFT_CODE_MAX_AMOUNT}</code> ل.س جديدة.", parse_mode="HTML")
         return
     await state.update_data(game_codes_amount=amount)
     await message.answer(
@@ -3688,14 +3697,10 @@ async def admin_game_codes_confirm_callback(callback: CallbackQuery, state: FSMC
             parse_mode="HTML",
         )
         codes = result['codes']
-        for offset in range(0, len(codes), 40):
-            chunk = codes[offset:offset + 40]
-            first, last = offset + 1, offset + len(chunk)
-            codes_text = "\n".join(f"<code>{code}</code>" for code in chunk)
-            await callback.message.answer(
-                f"📋 <b>أكواد الدفعة #{result['batch_id']} — {first} إلى {last} من {len(codes)}</b>\n\n{codes_text}",
-                parse_mode="HTML",
-            )
+        for announcement in format_game_code_batch_announcements(
+            codes, result['amount'], result['users_per_code']
+        ):
+            await callback.message.answer(announcement, parse_mode="HTML")
     finally:
         _active_game_code_creations.discard(admin_key)
 

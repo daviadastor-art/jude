@@ -1,4 +1,10 @@
 import unittest
+
+from telegram_bot.gift_code_messages import (
+    format_code_redemption_alert,
+    format_game_code_batch_announcements,
+    format_single_code_announcement,
+)
 from unittest.mock import patch
 
 from database import repository
@@ -53,12 +59,12 @@ class AdminGameCodeTests(unittest.TestCase):
         connection = FakeConnection(cursor)
         get_connection, put_connection = self._db_patches(connection)
         with get_connection, put_connection, patch.object(repository.secrets, "token_hex", side_effect=["AAA111", "BBB222"]):
-            result = repository.create_admin_game_code_batch(7, 2, 5000, 3)
+            result = repository.create_admin_game_code_batch(7, 2, 50, 3)
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["codes"], ["JUDE-PLAY-C41-AAA111", "JUDE-PLAY-C41-BBB222"])
         self.assertEqual(result["total_uses"], 6)
-        self.assertEqual(result["total_budget"], 30_000)
+        self.assertEqual(result["total_budget"], 300)
         inserts = [entry for entry in cursor.executed if "INSERT INTO gift_campaign_codes" in entry[0]]
         self.assertEqual(len(inserts), 2)
         self.assertTrue(connection.committed)
@@ -81,7 +87,7 @@ class AdminGameCodeTests(unittest.TestCase):
         connection = FakeConnection(cursor)
         get_connection, put_connection = self._db_patches(connection)
         with get_connection, put_connection:
-            result = repository.create_admin_game_code_batch(7, 1, 5000, 1)
+            result = repository.create_admin_game_code_batch(7, 1, 50, 1)
 
         self.assertFalse(result["ok"])
         self.assertTrue(connection.rolled_back)
@@ -89,7 +95,7 @@ class AdminGameCodeTests(unittest.TestCase):
 
     def test_daily_limit_is_checked_after_locking_user_by_telegram_id(self):
         cursor = FakeCursor([
-            (91, 41, 1, 0, True, "game batch", "bonus", 5000, 5, False, "active", None, None),
+            (91, 41, 1, 0, True, "game batch", "bonus", 50, 5, False, "active", None, None),
             (0, "player-1"),
             (123,),
         ])
@@ -109,13 +115,13 @@ class AdminGameCodeTests(unittest.TestCase):
 
     def test_successful_code_redemption_credits_only_restricted_promo_balance(self):
         cursor = FakeCursor([
-            (91, 41, 1, 0, True, "game batch", "bonus", 5000, 5, False, "active", None, None),
+            (91, 41, 1, 0, True, "game batch", "bonus", 50, 5, False, "active", None, None),
             (0, "player-1"),
             None,  # no prior qualifying promo code in the previous 24 hours
             None,  # no legacy admin bonus gift in the previous 24 hours
             None,  # no prior redemption in this campaign
             (0,),  # campaign-wide usage count
-            (5000,),  # resulting restricted balance
+            (50,),  # resulting restricted balance
         ])
         connection = FakeConnection(cursor)
         get_connection, put_connection = self._db_patches(connection)
@@ -123,7 +129,7 @@ class AdminGameCodeTests(unittest.TestCase):
             result = repository.redeem_campaign_code("JUDE-PLAY-C41-AAA111", "123456")
 
         self.assertTrue(result["ok"])
-        self.assertEqual(result["amount"], 5000)
+        self.assertEqual(result["amount"], 50)
         self.assertEqual(result["reward_type"], "bonus")
         self.assertTrue(connection.committed)
         self.assertTrue(any("UPDATE users SET promo_pending_balance" in sql for sql, _ in cursor.executed))
@@ -157,6 +163,79 @@ class AdminGameCodeTests(unittest.TestCase):
         self.assertIn("promo_pending_balance = COALESCE(promo_pending_balance, 0) + %s", refund_update[0])
         self.assertEqual(refund_update[1], (5000, 0, 0, 2500, "123456"))
         self.assertTrue(refund_connection.committed)
+
+
+    def test_batch_amount_limits_include_10_and_200_and_reject_outside(self):
+        for amount in (10, 200):
+            cursor = FakeCursor([(51,)])
+            connection = FakeConnection(cursor)
+            get_connection, put_connection = self._db_patches(connection)
+            with get_connection, put_connection, patch.object(repository.secrets, "token_hex", return_value="ABC123"):
+                result = repository.create_admin_game_code_batch(7, 1, amount, 1)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["amount"], amount)
+        for amount in (9, 201):
+            self.assertEqual(
+                repository.create_admin_game_code_batch(7, 1, amount, 1),
+                {"ok": False, "reason": "invalid_values"},
+            )
+
+    def test_single_admin_gift_amount_limits_include_10_and_200_and_reject_outside(self):
+        for amount in (10, 200):
+            with patch.object(repository.DatabaseManager, "execute_query") as execute_query:
+                ok, _ = repository.create_bot_gift(7, amount, "JUDE-BONUS-TEST")
+            self.assertTrue(ok)
+            execute_query.assert_called_once()
+        for amount in (9, 201):
+            with patch.object(repository.DatabaseManager, "execute_query") as execute_query:
+                ok, _ = repository.create_bot_gift(7, amount, "JUDE-BONUS-TEST")
+            self.assertFalse(ok)
+            execute_query.assert_not_called()
+
+    def test_batch_announcement_is_copy_ready_and_identifies_restricted_balance(self):
+        messages = format_game_code_batch_announcements(
+            ["JUDE-PLAY-C1-AAA111", "JUDE-PLAY-C1-BBB222"], 50, 3
+        )
+        self.assertEqual(len(messages), 1)
+        self.assertIn("50 ل.س جديدة", messages[0])
+        self.assertIn("2 أكواد", messages[0])
+        self.assertIn("3 مستفيدين", messages[0])
+        self.assertIn("رصيد الشحن المقيّد", messages[0])
+        self.assertIn("لا يمكن سحبه نقداً", messages[0])
+        self.assertIn("JUDE-PLAY-C1-AAA111", messages[0])
+        self.assertIn("كيف تستلم هديتك؟", messages[0])
+
+    def test_batch_announcement_splits_long_lists_under_telegram_limit(self):
+        codes = [f"JUDE-PLAY-C1-{index:08d}" for index in range(180)]
+        messages = format_game_code_batch_announcements(codes, 10, 1)
+        self.assertGreater(len(messages), 1)
+        self.assertTrue(all(len(message) <= 3800 for message in messages))
+        self.assertTrue(all("كل كود لشخص واحد فقط" in message for message in messages))
+        for code in codes:
+            self.assertTrue(any(code in message for message in messages))
+
+    def test_single_announcement_names_reward_destination_and_one_use(self):
+        bonus = format_single_code_announcement("JUDE-BONUS-ABC12345", 10, "bonus")
+        cash = format_single_code_announcement("MEGA-CASH-ABC12345", 200, "cash")
+        self.assertIn("صالح لأول مستفيد فقط", bonus)
+        self.assertIn("رصيد مكافآت اللعب", bonus)
+        self.assertIn("رصيد البوت النقدي القابل للسحب", cash)
+        self.assertIn("10 ل.س جديدة", bonus)
+        self.assertIn("200 ل.س جديدة", cash)
+
+    def test_redemption_alert_reports_player_amount_and_remaining_uses(self):
+        alert = format_code_redemption_alert(
+            code="JUDE-PLAY-C1-AAA111", player_name="Player", player_username="tester",
+            player_id=123, game_username="game-user", amount=50,
+            reward_label="رصيد مقيّد لشحن iChancy", issuer="ADMIN:7",
+            total_uses=3, remaining_uses=2, redeemed_at="2026-12-18 20:00:00",
+        )
+        self.assertIn("Player", alert)
+        self.assertIn("JUDE-PLAY-C1-AAA111", alert)
+        self.assertIn("50 ل.س جديدة", alert)
+        self.assertIn("2 من 3", alert)
+        self.assertIn("game-user", alert)
+        self.assertIn("2026-12-18 20:00:00", alert)
 
 
 if __name__ == "__main__":
