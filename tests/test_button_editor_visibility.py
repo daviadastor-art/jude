@@ -55,6 +55,22 @@ class ButtonEditorVisibilityTests(unittest.TestCase):
         config = editor._sanitize_config({"version": 1, "buttons": {}, "layouts": {}})
         self.assertEqual(config["hidden_buttons"], {})
 
+    def test_visibility_only_save_can_omit_all_keyboard_layouts(self):
+        group_id = "a" * 20
+        config = editor._sanitize_config({
+            "buttons": {},
+            "layouts": {},
+            "hidden_buttons": {group_id: ["cb:test#1"]},
+        })
+        self.assertEqual(config["layouts"], {})
+        self.assertEqual(config["hidden_buttons"][group_id], ["cb:test#1"])
+
+    def test_existing_keyboard_with_more_than_sixteen_rows_is_accepted(self):
+        group_id = "b" * 20
+        rows = [[f"cb:button-{index}#1"] for index in range(18)]
+        config = editor._sanitize_config({"layouts": {group_id: rows}})
+        self.assertEqual(len(config["layouts"][group_id]), 18)
+
 
 if __name__ == "__main__":
     unittest.main()

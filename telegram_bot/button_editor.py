@@ -258,7 +258,8 @@ def _sanitize_config(payload: object) -> dict:
     for group_id, rows in layouts.items():
         if not isinstance(group_id, str) or not re.fullmatch(r"[a-f0-9]{20}", group_id) or not isinstance(rows, list):
             raise ValueError("invalid keyboard layout")
-        if len(rows) > 16 or any(not isinstance(row, list) or not row or len(row) > 8 for row in rows):
+        total_buttons = sum(len(row) for row in rows if isinstance(row, list))
+        if len(rows) > 100 or total_buttons > 100 or any(not isinstance(row, list) or not row or len(row) > 8 for row in rows):
             raise ValueError("invalid keyboard rows")
         if any(not isinstance(item, str) or len(item) > 400 for row in rows for item in row):
             raise ValueError("invalid layout item")
