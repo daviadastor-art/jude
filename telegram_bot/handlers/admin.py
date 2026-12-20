@@ -4618,15 +4618,25 @@ async def process_user_search(message: Message, state: FSMContext):
     await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard_rows), parse_mode="HTML")
 
 
+def _user_has_ichancy_account(user):
+    return bool(user) and any(
+        str(user.get(field) or "").strip()
+        for field in ("ichancy_username", "ichancy_password", "ichancy_email", "player_id")
+    )
+
+
 def _admin_user_keyboard(user):
     tid = str(user.get('telegram_id'))
     banned = bool(user.get('is_banned'))
-    return InlineKeyboardMarkup(inline_keyboard=[
+    keyboard = [
         [premium_button(text="➕ إضافة رصيد", callback_data=f"admuser_add_{tid}"), premium_button(text="➖ حذف رصيد", callback_data=f"admuser_remove_{tid}")],
         [premium_button(text="📨 إرسال رسالة", callback_data=f"admuser_msg_{tid}"), premium_button(text="🧾 سجل العمليات", callback_data=f"admuser_history_{tid}")],
         [premium_button(text="⛔ حظر المستخدم" if not banned else "✅ فك الحظر", callback_data=f"admuser_{'ban' if not banned else 'unban'}_{tid}"), premium_button(text="🔄 تحديث الملف", callback_data=f"admuser_view_{tid}")],
         [premium_button(text="🔍 بحث عن مستخدم آخر", callback_data="adm_users_menu"), premium_button(text="🏡 لوحة التحكم", callback_data="caesar_control_panel")],
-    ])
+    ]
+    if _user_has_ichancy_account(user):
+        keyboard.insert(-1, [premium_button(text="🗑️ حذف حساب iChancy", callback_data=f"admuser_ichancy_delete_preview_{tid}")])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
 def _admin_user_profile_text(user):
@@ -4663,6 +4673,82 @@ async def admin_user_view_callback(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await safe_edit_text(callback.message, _admin_user_profile_text(user), reply_markup=_admin_user_keyboard(user))
     await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.startswith("admuser_ichancy_delete_preview_"))
+async def admin_user_ichancy_delete_preview(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    tid = callback.data.replace("admuser_ichancy_delete_preview_", "", 1)
+    user = await asyncio.to_thread(repo.get_user, tid)
+    if not user:
+        await safe_answer_callback(callback, "🔎 ما لقينا هالمستخدم.", show_alert=True)
+        return
+    if not _user_has_ichancy_account(user):
+        await safe_answer_callback(callback, "ℹ️ ما عاد في بيانات iChancy مرتبطة بهالمستخدم.", show_alert=True)
+        await safe_edit_text(callback.message, _admin_user_profile_text(user), reply_markup=_admin_user_keyboard(user))
+        return
+
+    await safe_edit_text(
+        callback.message,
+        "⚠️ <b>تأكيد حذف حساب iChancy لهذا المستخدم</b>\n\n"
+        f"المستخدم: <code>{html.escape(str(user.get('telegram_username') or tid))}</code>\n"
+        f"Telegram ID: <code>{html.escape(tid)}</code>\n\n"
+        "سيتم مسح بيانات ربط iChancy وبيانات تسجيل الدخول من قاعدة البوت لهذا المستخدم فقط. "
+        "سيبقى حسابه على تيليغرام وأرصدته وسجلاته كما هي، ولن يُحذف الحساب الخارجي من منصة iChancy. "
+        "بعدها يستطيع إنشاء حساب جديد من البوت. هل تريد المتابعة؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="✅ تأكيد حذف حساب iChancy", callback_data=f"admuser_ichancy_delete_confirm_{tid}")],
+            [premium_button(text="↩️ إلغاء والعودة للملف", callback_data=f"admuser_view_{tid}")],
+        ]),
+        parse_mode="HTML",
+    )
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.startswith("admuser_ichancy_delete_confirm_"))
+async def admin_user_ichancy_delete_confirm(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    tid = callback.data.replace("admuser_ichancy_delete_confirm_", "", 1)
+    if _ICHANCY_ACCOUNTS_DELETE_LOCK.locked():
+        await safe_answer_callback(callback, "⏳ يوجد حذف حسابات iChancy جارٍ حالياً.", show_alert=True)
+        return
+
+    async with _ICHANCY_ACCOUNTS_DELETE_LOCK:
+        user = await asyncio.to_thread(repo.get_user, tid)
+        if not user:
+            await safe_answer_callback(callback, "🔎 ما لقينا هالمستخدم.", show_alert=True)
+            return
+        if not _user_has_ichancy_account(user):
+            await safe_edit_text(callback.message, _admin_user_profile_text(user), reply_markup=_admin_user_keyboard(user))
+            await safe_answer_callback(callback, "ℹ️ ما عاد في بيانات iChancy لحذفها.", show_alert=True)
+            return
+
+        try:
+            deleted = await asyncio.to_thread(repo.clear_ichancy_account_user_ids, [tid])
+        except Exception:
+            logger.exception("Could not clear iChancy account link for user %s", tid)
+            await safe_answer_callback(callback, "⛔ تعذر حذف بيانات الحساب؛ لم يكتمل التغيير.", show_alert=True)
+            return
+
+        refreshed_user = await asyncio.to_thread(repo.get_user, tid)
+        if not refreshed_user:
+            await safe_answer_callback(callback, "⚠️ لم يعد ملف المستخدم متاحاً.", show_alert=True)
+            return
+        if not deleted:
+            await safe_edit_text(callback.message, _admin_user_profile_text(refreshed_user), reply_markup=_admin_user_keyboard(refreshed_user))
+            await safe_answer_callback(callback, "ℹ️ لم تكن هناك بيانات iChancy مرتبطة لحذفها.", show_alert=True)
+            return
+
+        await safe_edit_text(
+            callback.message,
+            "✅ <b>تم حذف بيانات ربط iChancy لهذا المستخدم فقط.</b>\n\n"
+            + _admin_user_profile_text(refreshed_user),
+            reply_markup=_admin_user_keyboard(refreshed_user),
+            parse_mode="HTML",
+        )
+        await safe_answer_callback(callback, "تم حذف بيانات iChancy لهذا المستخدم فقط.")
 
 
 @router.callback_query(F.data.startswith("admuser_history_"))
