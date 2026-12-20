@@ -80,6 +80,49 @@ def update_user_ichancy_details(telegram_id, username, password, email, player_i
     DatabaseManager.execute_query(query, (username, password, email, normalized_player_id, username, str(telegram_id)))
 
 
+def get_ichancy_account_user_ids():
+    """Return user IDs with any iChancy credentials or account link stored locally."""
+    rows = DatabaseManager.execute_query(
+        """SELECT telegram_id FROM users
+           WHERE NULLIF(BTRIM(COALESCE(ichancy_username, '')), '') IS NOT NULL
+              OR NULLIF(BTRIM(COALESCE(ichancy_password, '')), '') IS NOT NULL
+              OR NULLIF(BTRIM(COALESCE(ichancy_email, '')), '') IS NOT NULL
+              OR NULLIF(BTRIM(COALESCE(player_id, '')), '') IS NOT NULL
+           ORDER BY telegram_id""",
+        fetch='all',
+    ) or []
+    return [str(row[0]) for row in rows if row and row[0] is not None]
+
+
+def clear_ichancy_account_user_ids(telegram_ids):
+    """Clear only local iChancy credentials/identity for a batch of users.
+
+    Telegram profiles, all balances, and transaction/history rows are preserved.
+    """
+    normalized_ids = [str(telegram_id) for telegram_id in telegram_ids if telegram_id is not None]
+    if not normalized_ids:
+        return 0
+    rows = DatabaseManager.execute_query(
+        """UPDATE users
+              SET ichancy_username = NULL,
+                  ichancy_password = NULL,
+                  ichancy_email = NULL,
+                  player_id = NULL,
+                  ichancy_created_at = NULL
+            WHERE telegram_id = ANY(%s)
+              AND (
+                  NULLIF(BTRIM(COALESCE(ichancy_username, '')), '') IS NOT NULL
+                  OR NULLIF(BTRIM(COALESCE(ichancy_password, '')), '') IS NOT NULL
+                  OR NULLIF(BTRIM(COALESCE(ichancy_email, '')), '') IS NOT NULL
+                  OR NULLIF(BTRIM(COALESCE(player_id, '')), '') IS NOT NULL
+              )
+            RETURNING telegram_id""",
+        (normalized_ids,),
+        fetch='all',
+    ) or []
+    return len(rows)
+
+
 def update_user_bot_balance(telegram_id, new_balance):
     query = "UPDATE users SET bot_balance = %s WHERE telegram_id = %s"
     DatabaseManager.execute_query(query, (int(new_balance), str(telegram_id)))

@@ -37,6 +37,8 @@ from telegram_bot.deposit_audit import build_deposit_audit_block
 router = Router()
 logger = logging.getLogger(__name__)
 _GAME_BALANCE_WITHDRAW_LOCK = asyncio.Lock()
+_ICHANCY_ACCOUNTS_DELETE_LOCK = asyncio.Lock()
+_ICHANCY_DELETE_BATCH_SIZE = 50
 
 ADMIN_IDS = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
 
@@ -252,6 +254,7 @@ def get_admin_keyboard():
         [premium_button(text="🏷️ عمولة السحب", callback_data="adm_comm_menu")],
         [premium_button(text="🕹️ رصيد محفظة الوكيل", callback_data="adm_agent_bal")],
         [premium_button(text="💸 سحب أرصدة iChancy للمستخدمين", callback_data="adm_game_balance_withdraw")],
+        [premium_button(text="🗑️ حذف حسابات iChancy", callback_data="adm_ichancy_accounts_delete")],
         [premium_button(text="👤 بيانات الوكيل / الكاشيرة", callback_data="adm_agent_account_settings")],
         [premium_button(text="💳 عناوين الإيداع", callback_data="adm_payment_addresses")],
         [premium_button(text=deposit_toggle_label, callback_data="adm_toggle_all_deposits")],
@@ -286,6 +289,7 @@ def get_admin_dashboard_keyboard(refresh_callback="caesar_control_panel"):
         [premium_button(text="🕹️ رصيد الوكيل", callback_data="adm_agent_bal")],
         [premium_button(text="👤 بيانات الوكيل / الكاشيرة", callback_data="adm_agent_account_settings")],
         [premium_button(text="💸 سحب أرصدة iChancy للمستخدمين", callback_data="adm_game_balance_withdraw")],
+        [premium_button(text="🗑️ حذف حسابات iChancy", callback_data="adm_ichancy_accounts_delete")],
         [
             premium_button(text="💳 عناوين الإيداع", callback_data="adm_payment_addresses"),
             premium_button(text="📈 تحديث السيولة", callback_data="adm_sync_liquidity")
@@ -1061,6 +1065,138 @@ async def adm_reset_my_test_balance_callback(callback: CallbackQuery):
     except Exception as e:
         logger.error(f"Reset test balance error: {e}")
         await safe_answer_callback(callback, "⛔ تعذر تصفير الرصيد الاختباري", show_alert=True)
+
+
+def _ichancy_delete_progress_text(processed, total):
+    percent = min(100, int(processed * 100 / total)) if total else 100
+    filled = percent * 12 // 100
+    bar = "█" * filled + "░" * (12 - filled)
+    return (
+        f"📊 <code>{bar}</code> <b>{percent}%</b>\n"
+        f"👤 تمت معالجة <code>{processed:,}</code> من <code>{total:,}</code> حساباً."
+    )
+
+
+@router.callback_query(F.data == "adm_ichancy_accounts_delete")
+async def adm_ichancy_accounts_delete_preview(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    try:
+        user_ids = await asyncio.to_thread(repo.get_ichancy_account_user_ids)
+    except Exception:
+        logger.exception("Could not count locally linked iChancy accounts")
+        await safe_answer_callback(callback, "⛔ تعذر جلب عدد الحسابات حالياً.", show_alert=True)
+        return
+
+    total = len(user_ids)
+    if not total:
+        await safe_edit_text(
+            callback.message,
+            "🕹️ ما في حسابات iChancy مرتبطة مخزّنة بقاعدة البوت حالياً.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="↩️ عودة للوحة التحكم", callback_data="caesar_control_panel")]
+            ]),
+            parse_mode="HTML",
+        )
+        await safe_answer_callback(callback)
+        return
+
+    await safe_edit_text(
+        callback.message,
+        "⚠️ <b>تأكيد حذف روابط حسابات iChancy</b>\n\n"
+        f"عدد الحسابات المرتبطة حالياً بقاعدة البوت: <b>{total:,}</b>.\n\n"
+        "سيتم مسح اسم المستخدم وكلمة المرور والبريد وPlayer ID وتاريخ إنشاء الحساب من قاعدة البوت فقط. "
+        "لن تتأثر حسابات تيليغرام أو أرصدة البوت واللعبة أو السجلات، ولن تُحذف الحسابات من منصة iChancy نفسها. "
+        "بعدها يستطيع المستخدم بدء إنشاء حساب جديد من البوت.\n\n"
+        "هل ترغب بمتابعة الحذف؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="🗑️ نعم، احذف روابط الحسابات", callback_data="adm_ichancy_accounts_delete_confirm")],
+            [premium_button(text="⛔ إلغاء", callback_data="caesar_control_panel")],
+        ]),
+        parse_mode="HTML",
+    )
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data == "adm_ichancy_accounts_delete_confirm")
+async def adm_ichancy_accounts_delete_confirm(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    if _ICHANCY_ACCOUNTS_DELETE_LOCK.locked():
+        await safe_answer_callback(callback, "⏳ عملية حذف الحسابات جارية بالفعل.", show_alert=True)
+        return
+
+    async with _ICHANCY_ACCOUNTS_DELETE_LOCK:
+        try:
+            # Recount at confirmation time so progress and outcome match current records.
+            user_ids = await asyncio.to_thread(repo.get_ichancy_account_user_ids)
+        except Exception:
+            logger.exception("Could not load locally linked iChancy accounts for deletion")
+            await safe_answer_callback(callback, "⛔ تعذر بدء الحذف؛ لم تتغير بيانات الحسابات.", show_alert=True)
+            return
+
+        total = len(user_ids)
+        if not total:
+            await safe_edit_text(
+                callback.message,
+                "✔️ لا توجد حسابات iChancy مرتبطة تحتاج إلى حذف.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [premium_button(text="↩️ عودة للوحة التحكم", callback_data="caesar_control_panel")]
+                ]),
+                parse_mode="HTML",
+            )
+            await safe_answer_callback(callback)
+            return
+
+        await safe_edit_text(
+            callback.message,
+            "⏳ <b>جارٍ حذف روابط حسابات iChancy من قاعدة البوت…</b>\n\n"
+            + _ichancy_delete_progress_text(0, total),
+            parse_mode="HTML",
+        )
+        await safe_answer_callback(callback, "بدأ حذف روابط الحسابات…")
+
+        processed = 0
+        deleted = 0
+        try:
+            for start in range(0, total, _ICHANCY_DELETE_BATCH_SIZE):
+                batch = user_ids[start:start + _ICHANCY_DELETE_BATCH_SIZE]
+                deleted += await asyncio.to_thread(repo.clear_ichancy_account_user_ids, batch)
+                processed += len(batch)
+                await safe_edit_text(
+                    callback.message,
+                    "⏳ <b>جارٍ حذف روابط حسابات iChancy من قاعدة البوت…</b>\n\n"
+                    + _ichancy_delete_progress_text(processed, total),
+                    parse_mode="HTML",
+                )
+        except Exception:
+            logger.exception(
+                "iChancy account-link cleanup stopped after %s/%s users; cleared=%s",
+                processed, total, deleted,
+            )
+            await safe_edit_text(
+                callback.message,
+                "⚠️ <b>توقف الحذف قبل اكتماله بسبب خطأ في قاعدة البيانات.</b>\n\n"
+                + _ichancy_delete_progress_text(processed, total)
+                + f"\n✔️ تم حذف بيانات ربط <code>{deleted:,}</code> حساباً قبل التوقف.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [premium_button(text="↩️ عودة للوحة التحكم", callback_data="caesar_control_panel")]
+                ]),
+                parse_mode="HTML",
+            )
+            return
+
+        await safe_edit_text(
+            callback.message,
+            "✅ <b>اكتمل حذف روابط حسابات iChancy من قاعدة البوت.</b>\n\n"
+            f"تم حذف بيانات ربط <code>{deleted:,}</code> حساباً.\n"
+            "بقيت حسابات المستخدمين وأرصدتهم وسجلاتهم كما هي، والحسابات الخارجية على iChancy لم تُمس. "
+            "يمكن للمستخدمين بدء إنشاء حسابات جديدة من البوت.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="↩️ عودة للوحة التحكم", callback_data="caesar_control_panel")]
+            ]),
+            parse_mode="HTML",
+        )
 
 
 @router.callback_query(F.data == "adm_reset_all_db")
