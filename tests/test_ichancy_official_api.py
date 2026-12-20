@@ -121,6 +121,23 @@ class OfficialApiAuthenticationTests(unittest.TestCase):
             "official getAgentAllWallets",
         )
 
+    def test_player_balance_selects_nps_and_never_substitutes_other_currency(self):
+        client = client_with_mock_session()
+        client._official_request = Mock(return_value={
+            "status": True,
+            "result": [
+                {"currencyCode": "USD", "balance": 900},
+                {"currencyCode": "NPS", "balance": 125},
+            ],
+        })
+        self.assertEqual(client._get_player_balance("123"), 125)
+
+        client._official_request.return_value = {
+            "status": True,
+            "result": [{"currencyCode": "USD", "balance": 900}],
+        }
+        self.assertIsNone(client._get_player_balance("123"))
+
     def test_deposit_uses_nps_currency_and_documented_payload(self):
         client = client_with_mock_session()
         client._official_request = Mock(return_value={"status": True, "result": {"balance": 200}, "_http_status": 200})
@@ -160,6 +177,21 @@ class OfficialApiAuthenticationTests(unittest.TestCase):
             "official withdrawFromPlayer",
             uncertain_on_transport_error=True,
         )
+
+    def test_withdraw_rejection_preserves_official_notification(self):
+        client = client_with_mock_session()
+        client._official_request = Mock(return_value={
+            "status": False,
+            "result": "ex",
+            "notification": [{"content": "Player belongs to another agent"}],
+            "_http_status": 200,
+        })
+
+        import asyncio
+        result = asyncio.run(client.withdraw_from_player("123", 200))
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["message"], "Player belongs to another agent")
 
     def test_agent_transaction_report_filters_nps_currency(self):
         client = client_with_mock_session()

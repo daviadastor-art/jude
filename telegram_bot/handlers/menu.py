@@ -910,7 +910,10 @@ async def deposit_to_player_game(
 async def withdraw_from_player_game(
     user_id: int,
     amount_nsp: Decimal,
-    bot
+    bot,
+    *,
+    player_balance_before=None,
+    audit_balances=True,
 ) -> bool:
     """سحب مبلغ من حساب اللاعب بالليرة الجديدة إلى رصيد البوت 1=1.
 
@@ -935,11 +938,13 @@ async def withdraw_from_player_game(
 
         # 🧧 لا يوجد تدوير الآن: بونص اللعبة النشط يُخصم من مبلغ السحب عند التسوية.
 
-        player_balance_before = await _read_live_ichancy_balance(
-            ichancy_api_client.get_player_balance, player_id
-        )
-        agent_balance_before = await _read_live_ichancy_balance(
-            ichancy_api_client.get_admin_balance
+        if audit_balances or player_balance_before is None:
+            player_balance_before = await _read_live_ichancy_balance(
+                ichancy_api_client.get_player_balance, player_id
+            )
+        agent_balance_before = (
+            await _read_live_ichancy_balance(ichancy_api_client.get_admin_balance)
+            if audit_balances else None
         )
 
         # iChancy ورصيد البوت يستخدمان الليرة السورية الجديدة بنفس الوحدة.
@@ -1008,20 +1013,28 @@ async def withdraw_from_player_game(
             )
             await notify_admins(bot, alert_text)
             await send_game_log_message(bot, alert_text)
-            return {'success': False, 'uncertain': True, 'reason': 'settlement_failed', 'tx_id': tx_id}
+            return {
+                'success': False,
+                'uncertain': True,
+                'withdrawal_confirmed': True,
+                'amount': int(amount_nsp),
+                'reason': 'settlement_failed',
+                'tx_id': tx_id,
+            }
         cash_credited = int(settlement.get('cash_credited') or 0)
         bonus_deducted = int(settlement.get('bonus_deducted') or 0)
         logger.info(f"✔️ withdrawFromPlayer successful for user {user_id}")
-        player_balance_after = await _read_live_ichancy_balance(
-            ichancy_api_client.get_player_balance, player_id
-        )
-        agent_balance_after = await _read_live_ichancy_balance(
-            ichancy_api_client.get_admin_balance
-        )
-        balance_details = (
-            _balance_transition("🎮 رصيد حساب اللاعب في iChancy", player_balance_before, player_balance_after)
-            + _balance_transition("🏦 رصيد وكيل iChancy", agent_balance_before, agent_balance_after)
-        )
+        if audit_balances:
+            player_balance_after = await _read_live_ichancy_balance(
+                ichancy_api_client.get_player_balance, player_id
+            )
+            agent_balance_after = await _read_live_ichancy_balance(ichancy_api_client.get_admin_balance)
+            balance_details = (
+                _balance_transition("🎮 رصيد حساب اللاعب في iChancy", player_balance_before, player_balance_after)
+                + _balance_transition("🏦 رصيد وكيل iChancy", agent_balance_before, agent_balance_after)
+            )
+        else:
+            balance_details = "\nℹ️ تمت تسوية الرصيد ضمن عملية سحب جماعي مؤكدة من iChancy."
         log_text = (
             f"📒 <b>سجل iChancy — 💸 سحب من حساب iChancy</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━\n"

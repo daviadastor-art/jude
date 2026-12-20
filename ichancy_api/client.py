@@ -625,11 +625,67 @@ class IChancyClient:
             return {"status": False, "result": {"records": [], "totalRecordsCount": 0}, "error": "API request failed"}
         return data
 
+    def _extract_player_currency_balance(self, payload, currency_code):
+        """Extract a player balance for one currency; reject explicit non-matches."""
+        if isinstance(payload, list):
+            currency_rows = [
+                item for item in payload
+                if isinstance(item, dict) and (item.get("currencyCode") or item.get("currency"))
+            ]
+            if currency_rows:
+                for item in currency_rows:
+                    code = str(item.get("currencyCode") or item.get("currency") or "").upper()
+                    if code == str(currency_code).upper():
+                        return self._extract_player_currency_balance(item, currency_code)
+                return None
+            unlabelled_balance_rows = [
+                item for item in payload
+                if isinstance(item, dict) and any(
+                    key in item for key in ("balance", "Balance", "amount", "walletBalance", "currentBalance")
+                )
+            ]
+            if len(unlabelled_balance_rows) > 1:
+                logger.warning("Player-balance response has multiple unlabelled currencies; refusing to guess.")
+                return None
+            for item in payload:
+                balance = self._extract_player_currency_balance(item, currency_code)
+                if balance is not None:
+                    return balance
+            return None
+        if not isinstance(payload, dict):
+            return None
+
+        reported_currency = str(payload.get("currencyCode") or payload.get("currency") or "").strip().upper()
+        if reported_currency and reported_currency != str(currency_code).upper():
+            return None
+        for key in ("balance", "Balance", "amount", "walletBalance", "currentBalance"):
+            if key in payload:
+                try:
+                    return int(float(payload.get(key) or 0))
+                except (TypeError, ValueError):
+                    return None
+        for key, value in payload.items():
+            key_code = str(key).strip().upper()
+            if re.fullmatch(r"[A-Z]{3}", key_code):
+                if key_code != str(currency_code).upper():
+                    continue
+                try:
+                    return int(float(value or 0))
+                except (TypeError, ValueError):
+                    return None
+            if isinstance(value, (dict, list)):
+                balance = self._extract_player_currency_balance(value, currency_code)
+                if balance is not None:
+                    return balance
+        return None
+
     def _get_player_balance(self, player_id):
         official = self._official_request("/global/api/UserApi/getPlayerBalanceById", {"playerId": str(player_id)}, "official getPlayerBalanceById")
         if not isinstance(official, dict) or official.get("status") is False:
             return None
-        balance = self._extract_balance_from_result(official.get("result"))
+        balance = self._extract_player_currency_balance(
+            official.get("result"), self.OFFICIAL_CURRENCY_CODE
+        )
         if balance is None:
             logger.warning("Official player-balance response did not contain a balance.")
             return None
@@ -667,7 +723,11 @@ class IChancyClient:
             "Official withdrawal failed: %s",
             self._notification_error(official if isinstance(official, dict) else None),
         )
-        return False
+        error_message = self._notification_error(
+            official if isinstance(official, dict) else None,
+            "iChancy rejected the withdrawal request",
+        )
+        return {"success": False, "message": error_message}
 
     async def register_account(self, username, password, email):
         return await asyncio.to_thread(self._register_account, username, password, email)
@@ -817,6 +877,8 @@ class IChancyClient:
             ok = await asyncio.to_thread(self._withdraw_money, player_id, amount, comment)
             if isinstance(ok, dict) and ok.get('uncertain'):
                 return {'success': False, 'uncertain': True, 'message': ok.get('message')}
+            if isinstance(ok, dict) and ok.get('success') is False:
+                return {'success': False, 'message': ok.get('message') or 'iChancy rejected the withdrawal request.'}
             if not ok:
                 return {'success': False, 'message': 'فشل السحب من حساب اللاعب (لم يؤكد الـ API العملية).'}
             return {'success': True, 'message': 'تم السحب حسب رد iChancy الرسمي.', 'player_id': player_id, 'amount': amount}

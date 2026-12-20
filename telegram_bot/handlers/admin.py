@@ -36,6 +36,7 @@ from telegram_bot.deposit_audit import build_deposit_audit_block
 
 router = Router()
 logger = logging.getLogger(__name__)
+_GAME_BALANCE_WITHDRAW_LOCK = asyncio.Lock()
 
 ADMIN_IDS = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
 
@@ -229,6 +230,9 @@ class AdminStates(StatesGroup):
     game_codes_amount = State()
     game_codes_users = State()
     game_codes_confirm = State()
+    game_withdraw_users = State()
+    game_withdraw_confirm = State()
+    game_withdraw_completed = State()
     editing_payment_qr = State()
 
 
@@ -247,6 +251,7 @@ def get_admin_keyboard():
         [premium_button(text="💹 أسعار الصرف", callback_data="adm_rates_menu")],
         [premium_button(text="🏷️ عمولة السحب", callback_data="adm_comm_menu")],
         [premium_button(text="🕹️ رصيد محفظة الوكيل", callback_data="adm_agent_bal")],
+        [premium_button(text="💸 سحب أرصدة iChancy للمستخدمين", callback_data="adm_game_balance_withdraw")],
         [premium_button(text="👤 بيانات الوكيل / الكاشيرة", callback_data="adm_agent_account_settings")],
         [premium_button(text="💳 عناوين الإيداع", callback_data="adm_payment_addresses")],
         [premium_button(text=deposit_toggle_label, callback_data="adm_toggle_all_deposits")],
@@ -280,6 +285,7 @@ def get_admin_dashboard_keyboard(refresh_callback="caesar_control_panel"):
         ],
         [premium_button(text="🕹️ رصيد الوكيل", callback_data="adm_agent_bal")],
         [premium_button(text="👤 بيانات الوكيل / الكاشيرة", callback_data="adm_agent_account_settings")],
+        [premium_button(text="💸 سحب أرصدة iChancy للمستخدمين", callback_data="adm_game_balance_withdraw")],
         [
             premium_button(text="💳 عناوين الإيداع", callback_data="adm_payment_addresses"),
             premium_button(text="📈 تحديث السيولة", callback_data="adm_sync_liquidity")
@@ -645,6 +651,332 @@ async def adm_sync_liquidity_callback(callback: CallbackQuery):
     except Exception as e:
         logger.error(f"Liquidity sync error: {e}", exc_info=True)
         await status_msg.edit_text(f"⛔ حدث خطأ أثناء إعداد التقرير:\n<code>{str(e)}</code>", parse_mode="HTML")
+
+
+def _game_withdraw_progress(done, total, detail=""):
+    total = max(1, int(total or 0))
+    done = min(total, max(0, int(done or 0)))
+    width = 14
+    filled = int(width * done / total)
+    bar = "█" * filled + "░" * (width - filled)
+    suffix = f"\n{html.escape(str(detail))}" if detail else ""
+    return f"<b>⏳ جارٍ التنفيذ</b>\n<code>[{bar}] {done * 100 // total}%</code>\n<code>{done}/{total}</code>{suffix}"
+
+
+def _game_withdraw_keyboard(*, allow_confirm=False, allow_failures=False, failures_page=0, failures_pages=0):
+    rows = []
+    if allow_confirm:
+        rows.append([premium_button(text="✅ تأكيد السحب الآن", callback_data="adm_gbw_confirm")])
+    if allow_failures:
+        rows.append([premium_button(text="⚠️ عرض العمليات الفاشلة / غير المؤكدة", callback_data=f"adm_gbw_fail:{failures_page}")])
+    if failures_pages > 1:
+        nav = []
+        if failures_page > 0:
+            nav.append(premium_button(text="⬅️ السابق", callback_data=f"adm_gbw_fail:{failures_page - 1}"))
+        if failures_page + 1 < failures_pages:
+            nav.append(premium_button(text="التالي ➡️", callback_data=f"adm_gbw_fail:{failures_page + 1}"))
+        if nav:
+            rows.append(nav)
+    rows.append([premium_button(text="↩️ بدء عملية جديدة", callback_data="adm_game_balance_withdraw")])
+    rows.append([premium_button(text="لوحة الأدمن", callback_data="caesar_control_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data == "adm_game_balance_withdraw")
+async def adm_game_balance_withdraw_menu(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    await safe_answer_callback(callback)
+    await callback.message.answer(
+        "💸 <b>سحب رصيد اللاعبين من iChancy</b>\n\n"
+        "سيُقرأ الرصيد الحالي مباشرةً من iChancy لكل حساب، وليس من الرصيد المحفوظ في البوت. "
+        "ستظهر معاينة للمبالغ قبل أي سحب، وبعدها يلزم تأكيد منفصل.\n\n"
+        "اختر النطاق:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="👥 فحص جميع الحسابات المرتبطة", callback_data="adm_gbw_all")],
+            [premium_button(text="🎯 اختيار حسابات محددة", callback_data="adm_gbw_select")],
+            [premium_button(text="إلغاء", callback_data="adm_gbw_cancel")],
+        ]),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "adm_gbw_all")
+async def adm_game_balance_withdraw_all(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await safe_answer_callback(callback, "⏳ سأقرأ الأرصدة الحية؛ لم يبدأ أي سحب بعد.")
+    users = await asyncio.to_thread(repo.get_users_with_player_ids)
+    await _scan_game_withdraw_candidates(callback.message, state, users, [], "جميع الحسابات المرتبطة")
+
+
+@router.callback_query(F.data == "adm_gbw_select")
+async def adm_game_balance_withdraw_select(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.set_state(AdminStates.game_withdraw_users)
+    await safe_answer_callback(callback)
+    await callback.message.answer(
+        "أرسل معرّف تيليغرام أو <code>Player ID</code> أو اسم مستخدم iChancy لكل حساب.\n"
+        "افصل بينها بمسافة أو فاصلة. مثال: <code>123456789, player_abc</code>\n\n"
+        "رح أفحص الرصيد الحي لكل حساب وأعرض معاينة قبل ما يبدأ أي سحب. للإلغاء أرسل /cancel.",
+        parse_mode="HTML",
+    )
+
+
+@router.message(AdminStates.game_withdraw_users)
+async def adm_game_balance_withdraw_users_message(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    text = (message.text or "").strip()
+    if text.lower() in {"/cancel", "إلغاء", "الغاء"}:
+        await state.clear()
+        await message.answer("تم إلغاء اختيار الحسابات، ولم يُنفّذ أي سحب.")
+        return
+    tokens = [part.strip().lstrip("@") for part in text.replace(",", " ").replace(";", " ").split() if part.strip()]
+    if not tokens:
+        await message.answer("ما وصلني أي معرّف. أرسل معرّفًا واحدًا أو أكثر، أو /cancel.")
+        return
+
+    users = await asyncio.to_thread(repo.get_users_with_player_ids)
+    lookup = {}
+    for row in users:
+        for value in (row.get("telegram_id"), row.get("player_id"), row.get("ichancy_username")):
+            key = str(value or "").strip().lower()
+            if key:
+                lookup.setdefault(key, row)
+    selected, unmatched, seen_players = [], [], set()
+    for token in tokens:
+        row = lookup.get(token.lower())
+        if not row:
+            unmatched.append({"user": token, "player_id": "—", "reason": "لم يطابق معرّفًا مرتبطًا بحساب iChancy."})
+            continue
+        pid = str(row.get("player_id") or "").strip()
+        if not pid:
+            unmatched.append({"user": str(row.get("telegram_id") or token), "player_id": "—", "reason": "لا يوجد Player ID مرتبط بهذا المستخدم."})
+            continue
+        if pid in seen_players:
+            continue
+        seen_players.add(pid)
+        selected.append(row)
+    await _scan_game_withdraw_candidates(message, state, selected, unmatched, f"حسابات محددة ({len(selected)})")
+
+
+async def _scan_game_withdraw_candidates(target, state, users, initial_failures, scope_label):
+    """Read each candidate's live iChancy balance; never consult cached game_balance."""
+    unique, seen = [], set()
+    for row in users or []:
+        pid = str(row.get("player_id") or "").strip()
+        if not pid:
+            initial_failures.append({"user": str(row.get("telegram_id") or "—"), "player_id": "—", "reason": "لا يوجد Player ID."})
+            continue
+        if pid not in seen:
+            seen.add(pid)
+            unique.append(row)
+    status = await target.answer("🔎 <b>جارٍ فحص الأرصدة المباشرة من iChancy...</b>\nلم يبدأ أي تحويل.", parse_mode="HTML")
+    candidates, failures, zero_count = [], list(initial_failures or []), 0
+    total = len(unique)
+    step = max(1, total // 20)
+    for index, row in enumerate(unique, 1):
+        tid = str(row.get("telegram_id") or "")
+        pid = str(row.get("player_id") or "")
+        try:
+            live_balance = await ichancy_api_client.get_player_balance(pid)
+            if live_balance is None:
+                failures.append({"user": tid or "—", "player_id": pid, "reason": "تعذرت قراءة الرصيد الحي من iChancy."})
+            else:
+                live_balance = int(live_balance)
+                if live_balance < 0:
+                    failures.append({"user": tid or "—", "player_id": pid, "reason": f"قيمة رصيد غير متوقعة من iChancy: {live_balance}."})
+                elif live_balance == 0:
+                    zero_count += 1
+                else:
+                    candidates.append({
+                        "telegram_id": tid,
+                        "player_id": pid,
+                        "username": str(row.get("ichancy_username") or ""),
+                        "preview_balance": live_balance,
+                    })
+        except Exception as exc:
+            failures.append({"user": tid or "—", "player_id": pid, "reason": f"خطأ أثناء قراءة iChancy: {type(exc).__name__}."})
+        if index % step == 0 or index == total:
+            try:
+                await status.edit_text(_game_withdraw_progress(index, total, "فحص فقط؛ لم يبدأ أي سحب."), parse_mode="HTML")
+            except Exception:
+                pass
+        if index % 10 == 0:
+            await asyncio.sleep(0.15)
+
+    preview_total = sum(int(item["preview_balance"]) for item in candidates)
+    await state.update_data(
+        game_withdraw_candidates=candidates,
+        game_withdraw_failures=failures,
+        game_withdraw_scope=scope_label,
+        game_withdraw_zero_count=zero_count,
+        game_withdraw_completed=False,
+        game_withdraw_running=False,
+    )
+    await state.set_state(AdminStates.game_withdraw_confirm)
+    keyboard = _game_withdraw_keyboard(allow_confirm=bool(candidates), allow_failures=bool(failures))
+    preview = (
+        "🔎 <b>اكتمل فحص iChancy — لم يبدأ أي سحب</b>\n\n"
+        f"📌 النطاق: <code>{html.escape(scope_label)}</code>\n"
+        f"👥 حسابات مفحوصة: <code>{len(unique):,}</code>\n"
+        f"💰 أرصدة موجبة جاهزة للمعاينة: <code>{len(candidates):,}</code>\n"
+        f"🪙 إجمالي الأرصدة المقروءة: <code>{preview_total:,} ل.س جديدة</code>\n"
+        f"▫️ حسابات رصيدها صفر: <code>{zero_count:,}</code>\n"
+        f"⚠️ تعذر التحقق/حسابات غير مطابقة: <code>{len(failures):,}</code>\n\n"
+        "إذا أكدت، سيُعاد فحص رصيد كل لاعب مباشرةً قبل سحبه. قد يتغير الإجمالي إذا تحرك الرصيد بين المعاينة والتنفيذ. "
+        "لن يُضاف رصيد للبوت إلا بعد تأكيد نجاح السحب وتسويته."
+    )
+    await status.edit_text(preview, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(F.data == "adm_gbw_confirm")
+async def adm_game_balance_withdraw_confirm(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    data = await state.get_data()
+    if data.get("game_withdraw_running") or data.get("game_withdraw_completed"):
+        await safe_answer_callback(callback, "هذه العملية بدأت أو اكتملت بالفعل.", show_alert=True)
+        return
+    candidates = data.get("game_withdraw_candidates") or []
+    if not candidates:
+        await safe_answer_callback(callback, "ما في أرصدة موجبة جاهزة للسحب.", show_alert=True)
+        return
+    if _GAME_BALANCE_WITHDRAW_LOCK.locked():
+        await safe_answer_callback(callback, "في عملية سحب جماعية أخرى قيد التنفيذ. حاول بعد انتهائها.", show_alert=True)
+        return
+    await state.update_data(game_withdraw_running=True)
+    await safe_answer_callback(callback, "بدأ التنفيذ بعد التأكيد. لا تعيد الضغط.")
+    status = await callback.message.answer(_game_withdraw_progress(0, len(candidates), "نعيد قراءة الرصيد الحي قبل كل عملية."), parse_mode="HTML")
+
+    async with _GAME_BALANCE_WITHDRAW_LOCK:
+        from telegram_bot.handlers.menu import withdraw_from_player_game
+
+        failures = list(data.get("game_withdraw_failures") or [])
+        succeeded = skipped_zero = total_withdrawn = total_credited = 0
+        total = len(candidates)
+        step = max(1, total // 20)
+        for index, item in enumerate(candidates, 1):
+            tid, pid = str(item.get("telegram_id") or ""), str(item.get("player_id") or "")
+            try:
+                live_balance = await ichancy_api_client.get_player_balance(pid)
+                if live_balance is None:
+                    failures.append({"user": tid or "—", "player_id": pid, "reason": "تعذرت إعادة قراءة الرصيد الحي قبل السحب؛ لم يُرسل طلب سحب."})
+                elif int(live_balance) <= 0:
+                    skipped_zero += 1
+                else:
+                    amount = int(live_balance)
+                    result = await withdraw_from_player_game(
+                        int(tid), Decimal(amount), callback.bot,
+                        player_balance_before=amount, audit_balances=False,
+                    )
+                    if isinstance(result, dict) and result.get("success"):
+                        succeeded += 1
+                        total_withdrawn += amount
+                        total_credited += int(result.get("cash_credited") or 0)
+                    else:
+                        reason = "نتيجة السحب غير مؤكدة؛ لا تعِد المحاولة قبل مطابقة سجل iChancy." if isinstance(result, dict) and result.get("uncertain") else "رفض iChancy العملية أو تعذرت تسوية الرصيد."
+                        if isinstance(result, dict):
+                            if result.get("withdrawal_confirmed"):
+                                total_withdrawn += amount
+                                reason = "iChancy أكد السحب لكن إضافة الرصيد للبوت تحتاج استكمالًا يدويًا؛ لا تعِد سحب هذا الحساب."
+                            else:
+                                reason = str(result.get("message") or result.get("reason") or reason)
+                            if result.get("tx_id"):
+                                reason += f" (معاملة البوت #{result['tx_id']})"
+                        failures.append({"user": tid or "—", "player_id": pid, "amount": amount, "reason": reason})
+            except Exception as exc:
+                failures.append({"user": tid or "—", "player_id": pid, "reason": f"استثناء أثناء العملية: {type(exc).__name__}. راجع سجل المعاملة قبل أي إعادة محاولة."})
+
+            if index % step == 0 or index == total:
+                try:
+                    await status.edit_text(
+                        _game_withdraw_progress(index, total, f"نجح {succeeded} • فشل/غير مؤكد {len(failures)} • تخطي صفر {skipped_zero}"),
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    pass
+            if index % 5 == 0:
+                await asyncio.sleep(0.1)
+
+    await state.update_data(
+        game_withdraw_failures=failures,
+        game_withdraw_succeeded=succeeded,
+        game_withdraw_total_withdrawn=total_withdrawn,
+        game_withdraw_total_credited=total_credited,
+        game_withdraw_skipped_zero=skipped_zero,
+        game_withdraw_running=False,
+        game_withdraw_completed=True,
+    )
+    await state.set_state(AdminStates.game_withdraw_completed)
+    report = (
+        "✅ <b>اكتمل تنفيذ سحب أرصدة iChancy</b>\n\n"
+        f"📌 النطاق: <code>{html.escape(str(data.get('game_withdraw_scope') or '—'))}</code>\n"
+        f"✅ عمليات ناجحة: <code>{succeeded:,}</code>\n"
+        f"⚠️ فاشلة أو تحتاج مطابقة: <code>{len(failures):,}</code>\n"
+        f"▫️ تخطي لأن الرصيد صار صفرًا: <code>{skipped_zero:,}</code>\n"
+        f"💸 إجمالي المسحوب المؤكد من iChancy: <code>{total_withdrawn:,} ل.س جديدة</code>\n"
+        f"👛 إجمالي ما أُضيف فعليًا لرصيد البوت: <code>{total_credited:,} ل.س جديدة</code>\n\n"
+        "النتائج غير المؤكدة لا تُعاد تلقائيًا؛ طابقها من سجل iChancy ومعاملات البوت قبل أي محاولة أخرى."
+    )
+    await status.edit_text(
+        report,
+        reply_markup=_game_withdraw_keyboard(allow_failures=bool(failures)),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("adm_gbw_fail:"))
+async def adm_game_balance_withdraw_failures(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    try:
+        page = max(0, int(callback.data.rsplit(":", 1)[1]))
+    except (TypeError, ValueError):
+        page = 0
+    data = await state.get_data()
+    failures = data.get("game_withdraw_failures") or []
+    if not failures:
+        await safe_answer_callback(callback, "ما في عمليات فاشلة مسجلة.", show_alert=True)
+        return
+    page_size = 4
+    pages = max(1, (len(failures) + page_size - 1) // page_size)
+    page = min(page, pages - 1)
+    lines = []
+    for number, failure in enumerate(failures[page * page_size:(page + 1) * page_size], page * page_size + 1):
+        lines.append(
+            f"<b>{number}.</b> Telegram <code>{html.escape(str(failure.get('user') or '—'))}</code> • "
+            f"Player ID <code>{html.escape(str(failure.get('player_id') or '—'))}</code>\n"
+            f"المبلغ: <code>{int(failure.get('amount') or 0):,}</code> • "
+            f"التفصيل: {html.escape(str(failure.get('reason') or 'غير متوفر'))}"
+        )
+    text = f"⚠️ <b>تفاصيل الفشل/عدم التأكد ({page + 1}/{pages})</b>\n\n" + "\n\n".join(lines)
+    await safe_answer_callback(callback)
+    await safe_edit_text(
+        callback.message,
+        text,
+        reply_markup=_game_withdraw_keyboard(allow_failures=True, failures_page=page, failures_pages=pages),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "adm_gbw_cancel")
+async def adm_game_balance_withdraw_cancel(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    await safe_answer_callback(callback, "تم الإلغاء؛ لم يُنفّذ أي سحب.", show_alert=True)
+    await safe_edit_text(
+        callback.message,
+        "تم إلغاء تدفق سحب أرصدة iChancy. لم يُنفّذ أي تحويل.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="↩️ لوحة الأدمن", callback_data="caesar_control_panel")]
+        ]),
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data == "adm_system_probe")
