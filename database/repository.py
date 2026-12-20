@@ -1155,7 +1155,7 @@ def reserve_game_deposit_atomic(telegram_id, amount, player_id):
     conn = cursor = None
     tid = str(telegram_id)
     cash_amount = int(float(amount))
-    if cash_amount <= 0:
+    if cash_amount < 0:
         return {'success': False, 'reason': 'invalid_amount', 'message': 'Invalid amount'}
     try:
         conn = DatabaseManager.get_connection()
@@ -1169,6 +1169,9 @@ def reserve_game_deposit_atomic(telegram_id, amount, player_id):
             conn.rollback(); return {'success': False, 'reason': 'not_found', 'message': 'User not found'}
         old_balance = int(row[0] or 0)
         cashback_amount, checkin_amount, promo_amount = int(row[1] or 0), int(row[2] or 0), int(row[3] or 0)
+        if cash_amount == 0 and cashback_amount + checkin_amount + promo_amount <= 0:
+            conn.rollback()
+            return {'success': False, 'reason': 'invalid_amount', 'message': 'No game-eligible balance'}
         bonus_amount = calculate_game_bonus_for_deposit(cash_amount)
         total_to_game = cash_amount + bonus_amount + cashback_amount + checkin_amount + promo_amount
         cursor.execute(

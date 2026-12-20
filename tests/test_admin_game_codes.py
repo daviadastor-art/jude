@@ -165,6 +165,35 @@ class AdminGameCodeTests(unittest.TestCase):
         self.assertTrue(refund_connection.committed)
 
 
+
+    def test_code_balance_can_fund_game_deposit_without_cash(self):
+        cursor = FakeCursor([(0, 0, 0, 50), (0,), (77,)])
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection, patch.object(repository, "calculate_game_bonus_for_deposit", return_value=0):
+            reserved = repository.reserve_game_deposit_atomic("123456", 0, "player-1")
+
+        self.assertTrue(reserved["success"])
+        self.assertEqual(reserved["cash_amount"], 0)
+        self.assertEqual(reserved["promo_amount"], 50)
+        self.assertEqual(reserved["total_to_game"], 50)
+        self.assertTrue(connection.committed)
+        update = next((sql, params) for sql, params in cursor.executed if "UPDATE users" in sql)
+        self.assertEqual(update[1], (0, "123456", 0))
+        self.assertIn("promo_pending_balance = 0", update[0])
+
+    def test_zero_cash_game_deposit_without_restricted_credit_is_rejected(self):
+        cursor = FakeCursor([(0, 0, 0, 0)])
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection:
+            reserved = repository.reserve_game_deposit_atomic("123456", 0, "player-1")
+
+        self.assertFalse(reserved["success"])
+        self.assertEqual(reserved["reason"], "invalid_amount")
+        self.assertTrue(connection.rolled_back)
+        self.assertFalse(connection.committed)
+
     def test_batch_amount_limits_include_10_and_200_and_reject_outside(self):
         for amount in (10, 200):
             cursor = FakeCursor([(51,)])

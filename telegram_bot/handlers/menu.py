@@ -746,7 +746,11 @@ async def deposit_to_player_game(
 
         # 🌟 النسبة الثابتة 1 SYP = 1 ل.س جديدة للمبلغ النقدي، ويُضاف بونص اللعب تلقائياً حسب إعدادات الأدمن
         cash_amount = int(amount_syp)
-        if cash_amount < 1:
+        pending_game_credit = sum(
+            int(user.get(key) or 0)
+            for key in ('cashback_pending_balance', 'checkin_pending_balance', 'promo_pending_balance')
+        )
+        if cash_amount < 0 or (cash_amount == 0 and pending_game_credit <= 0):
             return {'success': False, 'reason': 'invalid_amount'}
 
         # 🔐 الخطوة 1: خصم ذري مسبق (قفل الصف + خصم + سجل pending)
@@ -3734,10 +3738,10 @@ async def deposit_game_acc_callback(callback: CallbackQuery, state: FSMContext):
 
     telegram_id = str(callback.from_user.id)
     user = await asyncio.to_thread(repo.get_user, telegram_id)
-    if not user or int(user.get('bot_balance', 0)) <= 0:
+    if not user:
         await safe_edit_text(
             callback.message,
-            "⛔ <b>لا يوجد رصيد نقدي في البوت حالياً.</b>\n\nرصيد الأكواد إن وُجد محفوظ لشحن اللعبة ولا يمكن استخدامه كسحب نقدي. لتنفيذ شحن اللعبة، يلزم أولاً وجود رصيد نقدي كافٍ في البوت.",
+            "⛔ <b>تعذّر العثور على حسابك.</b>\n\nارجع للقائمة الرئيسية وحاول مرة ثانية.",
             reply_markup=get_user_menu_keyboard(callback.from_user.id),
             parse_mode="HTML"
         )
@@ -3747,16 +3751,61 @@ async def deposit_game_acc_callback(callback: CallbackQuery, state: FSMContext):
     bot_settings = await asyncio.to_thread(repo.get_bot_settings)
     game_min_deposit = int(bot_settings.get('game_min_deposit_syp') or 20000)
     bot_balance = int(safe_balance(user))
+    cashback_pending = int(user.get('cashback_pending_balance') or 0)
+    checkin_pending = int(user.get('checkin_pending_balance') or 0)
     promo_pending = int(user.get('promo_pending_balance') or 0)
+    restricted_pending = cashback_pending + checkin_pending + promo_pending
     cached_game_balance = await asyncio.to_thread(repo.get_user_game_balance, telegram_id)
 
-    if bot_balance < game_min_deposit:
+    # أكواد الشحن وأرصدة المكافآت تُحوّل مباشرة إلى اللعبة ولا تُعامل كرصد نقدي قابل للسحب.
+    if bot_balance <= 0 and restricted_pending > 0:
+        await state.update_data(
+            game_deposit_syp=0,
+            game_deposit_nsp=restricted_pending,
+            game_deposit_cash_nsp=0,
+            game_deposit_bonus=0,
+            game_deposit_cashback=cashback_pending,
+            game_deposit_checkin=checkin_pending,
+            game_deposit_promo=promo_pending,
+            game_deposit_cached_balance=cached_game_balance,
+            game_min_deposit_syp=game_min_deposit,
+        )
+        confirmation_text = (
+            "🎟️ <b>شحن رصيد الأكواد إلى حساب اللعبة</b>\n\n"
+            "رصيد الأكواد مخصّص لشحن iChancy فقط؛ لا يلزم وجود رصيد نقدي في البوت ولا يمكن سحبه نقداً.\n\n"
+            f"🎟️ رصيد الأكواد: <code>{format_new(promo_pending)} ل.س جديدة</code>\n"
+            f"🎁 أرصدة أخرى مخصصة للشحن: <code>{format_new(cashback_pending + checkin_pending)} ل.س جديدة</code>\n"
+            f"🕹️ الإجمالي الذي سيصل لحساب اللعبة: <code>{format_new(restricted_pending)} ل.س جديدة</code>\n"
+            f"🕹️ حساب اللعبة المسجل: <code>{html.escape(str(user.get('player_id') or '—'))}</code>\n\n"
+            "أكد العملية ليتم تحويل الرصيد المقيّد إلى حسابك في iChancy."
+        )
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="✔️ تأكيد شحن رصيد الأكواد", callback_data="confirm_game_deposit")],
+            [premium_button(text="⛔ إلغاء", callback_data="back_to_main_menu")],
+        ])
+        await safe_edit_text(callback.message, confirmation_text, reply_markup=keyboard, parse_mode="HTML")
+        await state.set_state(BotStates.confirming_game_deposit)
+        await safe_answer_callback(callback)
+        return
+
+    if bot_balance <= 0:
+        await safe_edit_text(
+            callback.message,
+            "⛔ <b>ما في رصيد متاح لشحن اللعبة حالياً.</b>\n\nإذا استرديت كود شحن، رح يظهر رصيده هون ويصير بإمكانك تحويله لحساب iChancy. الرصيد المقيّد للشحن لا يمكن سحبه نقداً.",
+            reply_markup=get_user_menu_keyboard(callback.from_user.id),
+            parse_mode="HTML"
+        )
+        await safe_answer_callback(callback)
+        return
+
+    if bot_balance + restricted_pending < game_min_deposit:
         await safe_edit_text(
             callback.message,
             f"⛔ <b>رصيدك الحالي لا يكفي لشحن حساب اللعبة.</b>\n\n"
-            f"🔷 رصيدك في البوت: <code>{bot_balance:,} ل.س جديدة</code>\n"
-            f"🚧 الحد الأدنى لشحن اللعبة: <code>{game_min_deposit:,} ل.س جديدة</code>\n\n"
-            "يرجى شحن رصيد البوت أولاً ثم العودة لشحن حساب اللعبة.",
+            f"🔷 رصيدك النقدي: <code>{bot_balance:,} ل.س جديدة</code>\n"
+            f"🎟️ الرصيد المقيّد للشحن: <code>{restricted_pending:,} ل.س جديدة</code>\n"
+            f"🚧 الحد الأدنى للشحنة: <code>{game_min_deposit:,} ل.س جديدة</code>\n\n"
+            "يمكن استخدام رصيد الأكواد للشحن حتى لو لم يكن قابلاً للسحب؛ أضف رصيداً أو استرد أكواداً حتى يبلغ الإجمالي الحد الأدنى.",
             reply_markup=get_user_menu_keyboard(callback.from_user.id),
             parse_mode="HTML"
         )
@@ -3772,8 +3821,9 @@ async def deposit_game_acc_callback(callback: CallbackQuery, state: FSMContext):
         f"🕹️ <b>رصيد اللعبة المسجل:</b> <code>{cached_game_balance:,} ل.س جديدة</code>\n"
         f"💹 <b>التحويل:</b> <code>1 ل.س جديدة = 1 ل.س جديدة</code>\n"
         f"🚧 <b>الحد الأدنى للشحن:</b> <code>{format_new(game_min_deposit)} ل.س جديدة</code>\n\n"
-        f"📈 <b>أقصى مبلغ يمكنك شحنه الآن:</b> <code>{format_new(bot_balance)} ل.س جديدة</code>\n\n"
-        f"اكتب المبلغ الذي تريد تحويله <b>بالليرة السورية الجديدة</b> ↘️\n"
+        f"📈 <b>أقصى مساهمة نقدية:</b> <code>{format_new(bot_balance)} ل.س جديدة</code>\n"
+        f"🎟️ رصيد الأكواد والمكافآت المقيّد يُضاف تلقائياً للشحنة ولا يحتاج رصيداً نقدياً مقابله.\n\n"
+        f"اكتب المبلغ النقدي الذي تريد تحويله <b>بالليرة السورية الجديدة</b> ↘️\n"
         f"<i>ملاحظة: لا ننتظر تحديث رصيد اللعبة من الموقع هنا لتبقى العملية أسرع.</i>"
     )
     await safe_edit_text(callback.message, text, parse_mode="HTML")
@@ -3795,25 +3845,26 @@ async def process_game_deposit_amount(message: Message, state: FSMContext):
     user = await asyncio.to_thread(repo.get_user, telegram_id)
 
     data = await state.get_data()
-    game_min_deposit = int(data.get('game_min_deposit_syp') or await asyncio.to_thread(repo.get_bot_settings).get('game_min_deposit_syp') or 20000)
-    if amount_syp < game_min_deposit:
-        await message.answer(
-            f"⛔ الحد الأدنى لشحن حساب اللعبة هو <code>{game_min_deposit:,} ل.س جديدة</code>.\n\n"
-            "يرجى إدخال مبلغ يساوي أو أكبر من الحد الأدنى:",
-            parse_mode="HTML"
-        )
-        return
+    game_min_deposit = int(data.get('game_min_deposit_syp') or (await asyncio.to_thread(repo.get_bot_settings)).get('game_min_deposit_syp') or 20000)
     if amount_syp > int(safe_balance(user)):
-        await message.answer(f"⚠️ <b>الرصيد غير كافٍ</b>\n\nرصيدك الحالي: <code>{int(safe_balance(user)):,} ل.س جديدة</code>. أدخل مبلغاً أقل.", parse_mode="HTML")
+        await message.answer(f"⚠️ <b>الرصيد النقدي غير كافٍ</b>\n\nرصيدك النقدي: <code>{int(safe_balance(user)):,} ل.س جديدة</code>. أدخل مساهمة نقدية أقل؛ رصيد الأكواد يُضاف تلقائياً.", parse_mode="HTML")
         return
 
-    # الليرة الجديدة هي الوحدة الوحيدة داخل البوت وiChancy (1=1).
+    # أرصدة الأكواد والمكافآت تضاف للشحنة، وتُحتسب مع المساهمة النقدية عند تطبيق الحد الأدنى.
     amount_nsp = amount_syp
     bonus_to_apply = await asyncio.to_thread(repo.calculate_game_bonus_for_deposit, amount_syp)
     cashback_pending = int(user.get('cashback_pending_balance') or 0)
     checkin_pending = int(user.get('checkin_pending_balance') or 0)
     promo_pending = int(user.get('promo_pending_balance') or 0)
     total_new = amount_syp + bonus_to_apply + cashback_pending + checkin_pending + promo_pending
+    if total_new < game_min_deposit:
+        await message.answer(
+            f"⛔ إجمالي الشحنة أقل من الحد الأدنى <code>{game_min_deposit:,} ل.س جديدة</code>.\n\n"
+            f"المساهمة النقدية ورصيد الأكواد/المكافآت معاً: <code>{total_new:,} ل.س جديدة</code>.\n"
+            "أدخل مساهمة أكبر أو استرد أكواداً إضافية؛ رصيد الأكواد يُحتسب للشحن ولا يلزم أن يكون نقدياً.",
+            parse_mode="HTML"
+        )
+        return
     data = await state.get_data()
     await state.update_data(
         game_deposit_syp=amount_syp,
@@ -3832,9 +3883,14 @@ async def process_game_deposit_amount(message: Message, state: FSMContext):
     else:
         bonus_line = "🧧 لا يوجد بونص شحن مفعّل حالياً.\n"
 
+    cash_confirmation_line = (
+        f"🎟️ الشحنة ممولة من الرصيد المقيّد فقط: <code>{format_new(total_new)} ل.س جديدة</code>\n"
+        if amount_syp == 0
+        else f"💹 مساهمة نقدية: <code>{format_new(amount_syp)} ل.س جديدة</code>\n"
+    )
     confirm_text = (
         f"🗒️ <b>تأكيد شحن حساب اللعبة</b>\n\n"
-        f"💹 شحن من رصيدك: <code>{format_new(amount_syp)} ل.س جديدة</code> → <code>{format_new(amount_nsp)} ل.س جديدة</code>\n"
+        f"{cash_confirmation_line}"
         f"{bonus_line}"
         f"🕹️ الإجمالي الذي سيصل للعبة: <code>{format_new(total_new)} ل.س جديدة</code>\n"
         f"🎟️ رصيد الأكواد المضاف للشحنة: <code>{format_new(promo_pending)} ل.س جديدة</code>\n"
