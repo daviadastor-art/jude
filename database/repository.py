@@ -2168,6 +2168,7 @@ def get_admin_game_code_batch(batch_id):
         SELECT c.id, c.reward_amount, c.max_redemptions, c.status, c.created_at,
                COUNT(DISTINCT cc.id) AS code_count,
                COUNT(DISTINCT CASE WHEN cc.redemptions_count > 0 THEN cc.id END) AS used_code_count,
+               COUNT(DISTINCT CASE WHEN cc.redemptions_count = 0 THEN cc.id END) AS unused_code_count,
                COALESCE(SUM(cc.redemptions_count), 0) AS redeemed_count,
                COALESCE(SUM(cc.max_redemptions - cc.redemptions_count), 0) AS remaining_uses
         FROM gift_campaigns c
@@ -2189,6 +2190,86 @@ def get_admin_game_code_batch_codes(batch_id):
         """,
         (int(batch_id),), fetch='all'
     ) or []
+
+
+def delete_admin_game_code_batch_unused(batch_id):
+    """Delete only never-redeemed Jude game codes; leave redeemed codes/history intact."""
+    batch_id = int(batch_id)
+    code_pattern = 'JUDE-PLAY-%'
+    conn = cursor = None
+    try:
+        conn = DatabaseManager.get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) FROM gift_campaign_codes WHERE campaign_id=%s AND code LIKE %s",
+            (batch_id, code_pattern),
+        )
+        if int((cursor.fetchone() or [0])[0] or 0) == 0:
+            conn.rollback()
+            return {'ok': False, 'reason': 'not_found'}
+        cursor.execute(
+            "DELETE FROM gift_campaign_codes WHERE campaign_id=%s AND code LIKE %s AND redemptions_count=0",
+            (batch_id, code_pattern),
+        )
+        deleted_count = max(0, int(cursor.rowcount or 0))
+        cursor.execute(
+            "SELECT COUNT(*) FROM gift_campaign_codes WHERE campaign_id=%s AND code LIKE %s",
+            (batch_id, code_pattern),
+        )
+        remaining_count = int((cursor.fetchone() or [0])[0] or 0)
+        if remaining_count == 0:
+            cursor.execute("UPDATE gift_campaigns SET status='closed' WHERE id=%s", (batch_id,))
+        conn.commit()
+        return {'ok': True, 'deleted_count': deleted_count, 'remaining_count': remaining_count}
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logger.error('delete_admin_game_code_batch_unused failed: %s', e)
+        return {'ok': False, 'reason': 'error'}
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            DatabaseManager.put_connection(conn)
+
+
+def delete_admin_game_code_batch(batch_id):
+    """Permanently delete one Jude game-code batch and its code redemption rows."""
+    batch_id = int(batch_id)
+    code_pattern = 'JUDE-PLAY-%'
+    conn = cursor = None
+    try:
+        conn = DatabaseManager.get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) FROM gift_campaign_codes WHERE campaign_id=%s AND code LIKE %s",
+            (batch_id, code_pattern),
+        )
+        deleted_count = int((cursor.fetchone() or [0])[0] or 0)
+        if deleted_count == 0:
+            conn.rollback()
+            return {'ok': False, 'reason': 'not_found'}
+        cursor.execute(
+            "DELETE FROM gift_campaign_codes WHERE campaign_id=%s AND code LIKE %s",
+            (batch_id, code_pattern),
+        )
+        deleted_count = max(0, int(cursor.rowcount or 0))
+        if deleted_count == 0:
+            conn.rollback()
+            return {'ok': False, 'reason': 'not_found'}
+        cursor.execute("UPDATE gift_campaigns SET status='closed' WHERE id=%s", (batch_id,))
+        conn.commit()
+        return {'ok': True, 'deleted_count': deleted_count}
+    except Exception as e:
+        if conn:
+            conn.rollback()
+        logger.error('delete_admin_game_code_batch failed: %s', e)
+        return {'ok': False, 'reason': 'error'}
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            DatabaseManager.put_connection(conn)
 
 
 def get_gift_campaign_redemptions(campaign_id, limit=200):

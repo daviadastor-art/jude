@@ -93,6 +93,49 @@ class AdminGameCodeTests(unittest.TestCase):
         self.assertTrue(connection.rolled_back)
         self.assertFalse(connection.committed)
 
+    def test_delete_unused_removes_only_codes_without_redemptions(self):
+        cursor = FakeCursor([(5,), (2,)])
+        cursor.rowcount = 3
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection:
+            result = repository.delete_admin_game_code_batch_unused(41)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["deleted_count"], 3)
+        self.assertEqual(result["remaining_count"], 2)
+        delete_query = next((sql, params) for sql, params in cursor.executed if sql.startswith("DELETE FROM gift_campaign_codes"))
+        self.assertIn("redemptions_count=0", delete_query[0])
+        self.assertEqual(delete_query[1], (41, "JUDE-PLAY-%"))
+        self.assertTrue(connection.committed)
+        self.assertFalse(connection.rolled_back)
+
+    def test_delete_full_batch_scopes_to_jude_prefix_and_cascades_codes(self):
+        cursor = FakeCursor([(4,)])
+        cursor.rowcount = 4
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection:
+            result = repository.delete_admin_game_code_batch(41)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["deleted_count"], 4)
+        delete_query = next((sql, params) for sql, params in cursor.executed if sql.startswith("DELETE FROM gift_campaign_codes"))
+        self.assertEqual(delete_query[1], (41, "JUDE-PLAY-%"))
+        self.assertTrue(any("UPDATE gift_campaigns SET status='closed'" in sql for sql, _ in cursor.executed))
+        self.assertTrue(connection.committed)
+
+    def test_full_batch_delete_rolls_back_if_delete_fails(self):
+        cursor = FakeCursor([(4,)], fail_on_execute="DELETE FROM gift_campaign_codes")
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection:
+            result = repository.delete_admin_game_code_batch(41)
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(connection.rolled_back)
+        self.assertFalse(connection.committed)
+
     def test_daily_limit_is_checked_after_locking_user_by_telegram_id(self):
         cursor = FakeCursor([
             (91, 41, 1, 0, True, "game batch", "bonus", 50, 5, False, "active", None, None),

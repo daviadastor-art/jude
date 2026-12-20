@@ -4090,6 +4090,7 @@ async def _show_admin_game_code_batch(callback: CallbackQuery, batch_id: int, pa
         f"📦 <b>دفعة الأكواد #{batch_id}</b>",
         f"🪙 قيمة الاستخدام: <code>{int(batch['reward_amount']):,} ل.س جديدة</code>",
         f"🎟️ أكواد مستخدمة: <code>{batch['used_code_count']}/{batch['code_count']}</code>",
+        f"🧹 أكواد غير مستخدمة: <code>{batch['unused_code_count']}</code>",
         f"👥 إجمالي المستفيدين/الاستخدامات: <code>{batch['redeemed_count']}</code>",
         f"🔁 استخدامات متبقية: <code>{batch['remaining_uses']}</code>",
         f"📌 الحالة: <code>{html.escape(str(batch['status']))}</code>",
@@ -4108,6 +4109,16 @@ async def _show_admin_game_code_batch(callback: CallbackQuery, batch_id: int, pa
         nav.append(premium_button(text="التالي ➡️", callback_data=f"adm_game_codes_batch_{batch_id}_{page + 1}"))
     if nav:
         rows.append(nav)
+    unused_count = int(batch.get('unused_code_count') or 0)
+    if unused_count:
+        rows.append([premium_button(
+            text=f"🧹 حذف الأكواد غير المستخدمة ({unused_count})",
+            callback_data=f"adm_game_codes_delete_unused_{batch_id}",
+        )])
+    rows.append([premium_button(
+        text="🗑️ حذف الدفعة كاملة",
+        callback_data=f"adm_game_codes_delete_batch_{batch_id}",
+    )])
     rows.append([premium_button(text="↩️ كل الدفعات", callback_data="adm_game_codes_status")])
     await safe_edit_text(callback.message, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
     await safe_answer_callback(callback)
@@ -4119,6 +4130,94 @@ async def admin_game_codes_batch_callback(callback: CallbackQuery):
         return
     _, _, _, _, batch_id, page = callback.data.split("_")
     await _show_admin_game_code_batch(callback, int(batch_id), int(page))
+
+
+@router.callback_query(F.data.regexp(r"^adm_game_codes_delete_unused_\d+$"))
+async def admin_game_codes_delete_unused_request(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    batch_id = int(callback.data.rsplit("_", 1)[1])
+    batch = await asyncio.to_thread(repo.get_admin_game_code_batch, batch_id)
+    if not batch:
+        await safe_answer_callback(callback, "لم يتم العثور على دفعة الأكواد.", show_alert=True)
+        return
+    unused_count = int(batch.get('unused_code_count') or 0)
+    if unused_count == 0:
+        await safe_answer_callback(callback, "ما في أكواد غير مستخدمة بهالدفعة.", show_alert=True)
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text=f"تأكيد حذف {unused_count} كود", callback_data=f"adm_game_codes_confirm_unused_{batch_id}")],
+        [premium_button(text="إلغاء والرجوع للدفعة", callback_data=f"adm_game_codes_batch_{batch_id}_0")],
+    ])
+    await safe_edit_text(
+        callback.message,
+        f"⚠️ <b>تأكيد حذف الأكواد غير المستخدمة</b>\n\nسيتم حذف <b>{unused_count}</b> كود لم يُستخدم من الدفعة #{batch_id}. الأكواد المستخدمة وسجلها سيبقون كما هم.",
+        reply_markup=keyboard, parse_mode="HTML",
+    )
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.regexp(r"^adm_game_codes_confirm_unused_\d+$"))
+async def admin_game_codes_delete_unused_confirm(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    batch_id = int(callback.data.rsplit("_", 1)[1])
+    result = await asyncio.to_thread(repo.delete_admin_game_code_batch_unused, batch_id)
+    if not result.get('ok'):
+        await safe_answer_callback(callback, "تعذر حذف الأكواد؛ قد تكون الدفعة حُذفت مسبقاً.", show_alert=True)
+        return
+    remaining = int(result.get('remaining_count') or 0)
+    rows = []
+    if remaining:
+        rows.append([premium_button(text="📦 عرض الأكواد المتبقية", callback_data=f"adm_game_codes_batch_{batch_id}_0")])
+    rows.append([premium_button(text="📊 كل الدفعات", callback_data="adm_game_codes_status")])
+    await safe_edit_text(
+        callback.message,
+        f"✅ تم حذف <b>{result['deleted_count']}</b> كود غير مستخدم من الدفعة #{batch_id}.\nالأكواد المتبقية: <b>{remaining}</b>.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML",
+    )
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.regexp(r"^adm_game_codes_delete_batch_\d+$"))
+async def admin_game_codes_delete_batch_request(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    batch_id = int(callback.data.rsplit("_", 1)[1])
+    batch = await asyncio.to_thread(repo.get_admin_game_code_batch, batch_id)
+    if not batch:
+        await safe_answer_callback(callback, "لم يتم العثور على دفعة الأكواد.", show_alert=True)
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="تأكيد الحذف النهائي", callback_data=f"adm_game_codes_confirm_batch_{batch_id}")],
+        [premium_button(text="إلغاء والرجوع للدفعة", callback_data=f"adm_game_codes_batch_{batch_id}_0")],
+    ])
+    await safe_edit_text(
+        callback.message,
+        f"🚨 <b>تأكيد حذف الدفعة #{batch_id} بالكامل</b>\n\nسيتم حذف جميع أكوادها نهائياً، ومعها سجلات استرداد هذه الأكواد. <b>أي رصيد سبق منحه للمستخدمين لن يُسحب أو يُلغى.</b> لا يمكن التراجع عن الحذف.",
+        reply_markup=keyboard, parse_mode="HTML",
+    )
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.regexp(r"^adm_game_codes_confirm_batch_\d+$"))
+async def admin_game_codes_delete_batch_confirm(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback):
+        return
+    batch_id = int(callback.data.rsplit("_", 1)[1])
+    result = await asyncio.to_thread(repo.delete_admin_game_code_batch, batch_id)
+    if not result.get('ok'):
+        await safe_answer_callback(callback, "تعذر حذف الدفعة؛ قد تكون حُذفت مسبقاً.", show_alert=True)
+        return
+    await safe_edit_text(
+        callback.message,
+        f"✅ تم حذف الدفعة #{batch_id} بالكامل ({result['deleted_count']} كود). الأكواد لم تعد قابلة للاسترداد، وأي أرصدة سبق منحها بقيت كما هي.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="📊 حالة الأكواد", callback_data="adm_game_codes_status")],
+            [premium_button(text="🏡 لوحة التحكم", callback_data="caesar_control_panel")],
+        ]), parse_mode="HTML",
+    )
+    await safe_answer_callback(callback)
 
 
 # ================================================================
