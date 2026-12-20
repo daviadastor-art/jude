@@ -29,7 +29,7 @@ SENSITIVE_ACTION = re.compile(
 )
 
 # Runtime config is refreshed on save and loaded from PostgreSQL on startup.
-_RUNTIME_CONFIG: dict = {"version": 1, "buttons": {}, "layouts": {}}
+_RUNTIME_CONFIG: dict = {"version": 1, "buttons": {}, "layouts": {}, "hidden_buttons": {}}
 _SEEN_KEYBOARDS: dict[str, dict] = {}
 _SEEN_BUTTONS: dict[str, dict] = {}
 _RATE_LIMIT: dict[str, list[float]] = defaultdict(list)
@@ -173,8 +173,22 @@ def make_keyboard_markup(inline_keyboard, **kwargs):
             proposed = [item for row in saved_rows if isinstance(row, list) for item in row if isinstance(item, str)]
             if sorted(proposed) == expected and all(row for row in saved_rows if isinstance(row, list)):
                 rows = [[button_map[item] for item in row] for row in saved_rows]
+        hidden_items = set((_RUNTIME_CONFIG.get("hidden_buttons") or {}).get(group_id, []))
+        if hidden_items:
+            rows = [
+                [button for button in row if _item_id_for_button(button, button_map) not in hidden_items]
+                for row in rows
+            ]
+            rows = [row for row in rows if row]
 
     return TelegramInlineKeyboardMarkup(inline_keyboard=rows, **kwargs)
+
+
+def _item_id_for_button(button, button_map):
+    for item_id, candidate in button_map.items():
+        if candidate is button:
+            return item_id
+    return None
 
 
 def get_editor_catalog() -> dict:
@@ -193,6 +207,9 @@ def get_editor_catalog() -> dict:
                     "icon_custom_emoji_id": override.get(
                         "icon_custom_emoji_id", source.get("icon_custom_emoji_id")
                     ),
+                    "hidden": item_id in set(
+                        (_RUNTIME_CONFIG.get("hidden_buttons") or {}).get(group["id"], [])
+                    ),
                 }
         current_rows = (_RUNTIME_CONFIG.get("layouts") or {}).get(group["id"], group["rows"])
         # A keyboard might have been discovered before an override was saved.
@@ -209,7 +226,8 @@ def _sanitize_config(payload: object) -> dict:
         raise ValueError("invalid config")
     buttons = payload.get("buttons", {})
     layouts = payload.get("layouts", {})
-    if not isinstance(buttons, dict) or not isinstance(layouts, dict):
+    hidden_buttons = payload.get("hidden_buttons", {})
+    if not isinstance(buttons, dict) or not isinstance(layouts, dict) or not isinstance(hidden_buttons, dict):
         raise ValueError("invalid config shape")
     clean_buttons = {}
     for key, value in buttons.items():
@@ -245,7 +263,14 @@ def _sanitize_config(payload: object) -> dict:
         if any(not isinstance(item, str) or len(item) > 400 for row in rows for item in row):
             raise ValueError("invalid layout item")
         clean_layouts[group_id] = rows
-    return {"version": 1, "buttons": clean_buttons, "layouts": clean_layouts}
+    clean_hidden = {}
+    for group_id, item_ids in hidden_buttons.items():
+        if not isinstance(group_id, str) or not re.fullmatch(r"[a-f0-9]{20}", group_id) or not isinstance(item_ids, list):
+            raise ValueError("invalid hidden button group")
+        if len(item_ids) > 128 or any(not isinstance(item_id, str) or len(item_id) > 400 for item_id in item_ids):
+            raise ValueError("invalid hidden button")
+        clean_hidden[group_id] = list(dict.fromkeys(item_ids))
+    return {"version": 1, "buttons": clean_buttons, "layouts": clean_layouts, "hidden_buttons": clean_hidden}
 
 
 def load_config_from_db() -> None:
@@ -400,9 +425,18 @@ async def save(request: web.Request):
             "version": 1,
             "buttons": dict(_RUNTIME_CONFIG.get("buttons") or {}),
             "layouts": dict(_RUNTIME_CONFIG.get("layouts") or {}),
+            "hidden_buttons": dict(_RUNTIME_CONFIG.get("hidden_buttons") or {}),
         }
         clean["buttons"].update(submitted["buttons"])
         clean["layouts"].update(submitted["layouts"])
+        for group_id, item_ids in submitted["hidden_buttons"].items():
+            group = _SEEN_KEYBOARDS.get(group_id)
+            if not group:
+                return web.json_response({"error": "أُعيد تحميل قائمة قديمة؛ حدّث الصفحة ثم أعد الحفظ."}, status=409)
+            known_items = {item for row in group["rows"] for item in row}
+            if any(item_id not in known_items for item_id in item_ids):
+                return web.json_response({"error": "تحتوي الإعدادات على زر مخفي غير معروف."}, status=400)
+            clean["hidden_buttons"][group_id] = item_ids
         await asyncio.to_thread(save_config_to_db, clean, admin_id)
         return web.json_response({"ok": True, "saved_at": int(time.time())})
     except ValueError as exc:
