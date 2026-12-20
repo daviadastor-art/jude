@@ -3903,7 +3903,7 @@ async def adm_game_codes_create_callback(callback: CallbackQuery, state: FSMCont
     await state.clear()
     await safe_edit_text(
         callback.message,
-        "🎟️ <b>إنشاء دفعة أكواد لشحن اللعبة</b>\n\nكم كوداً تريد إنشاءه؟\nالعدد المسموح: <code>1–100</code>.",
+        "🎟️ <b>إنشاء دفعة أكواد لشحن اللعبة</b>\n\nكم كوداً تريد إنشاءه؟\nالعدد المسموح: <code>1–10</code>.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[premium_button(text="⛔ إلغاء", callback_data="adm_game_codes_cancel")]]),
         parse_mode="HTML",
     )
@@ -3923,9 +3923,9 @@ async def admin_game_codes_count_message(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state):
         return
     try:
-        count = _admin_code_number(message.text, 1, 100)
+        count = _admin_code_number(message.text, 1, 10)
     except (ValueError, TypeError):
-        await message.answer("⚠️ أدخل عدداً صحيحاً بين <code>1</code> و<code>100</code>.", parse_mode="HTML")
+        await message.answer("⚠️ أدخل عدداً صحيحاً بين <code>1</code> و<code>10</code>.", parse_mode="HTML")
         return
     await state.update_data(game_codes_count=count)
     await message.answer(
@@ -3947,7 +3947,7 @@ async def admin_game_codes_amount_message(message: Message, state: FSMContext):
         return
     await state.update_data(game_codes_amount=amount)
     await message.answer(
-        f"✅ قيمة كل كود: <b>{amount:,} ل.س جديدة</b>.\n\nلكم شخصاً يكون كل كود صالحاً؟ أدخل عدداً بين <code>1</code> و<code>1,000</code>.",
+        f"✅ قيمة كل كود: <b>{amount:,} ل.س جديدة</b>.\n\nلكم شخصاً يكون كل كود صالحاً؟ أدخل عدداً بين <code>1</code> و<code>10</code>.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[premium_button(text="⛔ إلغاء", callback_data="adm_game_codes_cancel")]]),
         parse_mode="HTML",
     )
@@ -3959,9 +3959,9 @@ async def admin_game_codes_users_message(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state):
         return
     try:
-        uses = _admin_code_number(message.text, 1, 1000)
+        uses = _admin_code_number(message.text, 1, 10)
     except (ValueError, TypeError):
-        await message.answer("⚠️ أدخل عدداً صحيحاً بين <code>1</code> و<code>1,000</code>.", parse_mode="HTML")
+        await message.answer("⚠️ أدخل عدداً صحيحاً بين <code>1</code> و<code>10</code>.", parse_mode="HTML")
         return
     data = await state.get_data()
     count, amount = int(data.get('game_codes_count') or 0), int(data.get('game_codes_amount') or 0)
