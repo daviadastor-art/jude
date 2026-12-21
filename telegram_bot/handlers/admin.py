@@ -345,8 +345,8 @@ def build_admin_dashboard_text(bot_settings, is_ichancy_api_alive, total_bot_bal
     text = "📊 <b>لوحة الإدارة</b>\n\n"
     text += "ملخّص النشاط والأرصدة والطلبات في النظام.\n\n"
     text += "📈 <b>الإحصاءات العامة</b>\n"
-    text += f"👥 <b>إجمالي المستخدمين:</b> <code>{total_users:,}</code>\n"
-    text += f"🆕 <b>مستخدمون جدد اليوم:</b> <code>{new_users}</code> | 🔁 <b>معاملات اليوم:</b> <code>{today_tx}</code>\n"
+    text += f"👥 <b>مستخدمو البوت المفعّلون (غير المحظورين):</b> <code>{total_users:,}</code>\n"
+    text += f"🆕 <b>مفعّلون جدد اليوم السوري:</b> <code>{new_users}</code> | 🔁 <b>معاملات اليوم:</b> <code>{today_tx}</code>\n"
     text += f"✔️ <b>إجمالي قيمة المعاملات المعتمدة:</b> <code>{approved_volume:,} SYP</code>\n\n"
 
     text += "🪙 <b>══ الأرصدة المالية ══</b>\n"

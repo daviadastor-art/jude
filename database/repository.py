@@ -3334,15 +3334,31 @@ def clear_pending_rejection(admin_id):
 # ==================== 🆕 إحصائيات وإدارة المستخدمين (لوحة الأدمن) ====================
 
 def get_total_users_count():
-    """إجمالي عدد المستخدمين المسجّلين."""
-    result = DatabaseManager.execute_query("SELECT COUNT(*) FROM users", fetch='one')
+    """عدد مستخدمي البوت المفعّلين: قبلوا الشروط وغير محظورين."""
+    result = DatabaseManager.execute_query(
+        """SELECT COUNT(*) FROM users
+           WHERE terms_accepted IS TRUE AND COALESCE(is_banned, FALSE) = FALSE""",
+        fetch='one',
+    )
     return int(result[0]) if result else 0
 
 
+def _syria_day_bounds():
+    """حدود اليوم الحالي بتوقيت سوريا كقيم واعية بالمنطقة الزمنية لقاعدة البيانات."""
+    now = get_syria_now()
+    start = datetime(now.year, now.month, now.day, tzinfo=SYRIA_TZ)
+    return start, start + timedelta(days=1)
+
+
 def get_new_users_today():
-    """عدد المستخدمين الجدد اليوم."""
+    """عدد المستخدمين المفعّلين الجدد خلال اليوم السوري الحالي."""
+    start, end = _syria_day_bounds()
     result = DatabaseManager.execute_query(
-        "SELECT COUNT(*) FROM users WHERE created_at::date = CURRENT_DATE", fetch='one'
+        """SELECT COUNT(*) FROM users
+           WHERE terms_accepted IS TRUE
+             AND COALESCE(is_banned, FALSE) = FALSE
+             AND created_at >= %s AND created_at < %s""",
+        (start, end), fetch='one'
     )
     return int(result[0]) if result else 0
 
