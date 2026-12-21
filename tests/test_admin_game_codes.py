@@ -67,6 +67,8 @@ class AdminGameCodeTests(unittest.TestCase):
         self.assertEqual(result["total_budget"], 300)
         inserts = [entry for entry in cursor.executed if "INSERT INTO gift_campaign_codes" in entry[0]]
         self.assertEqual(len(inserts), 2)
+        campaign_insert = next(sql for sql, _ in cursor.executed if "INSERT INTO gift_campaigns" in sql)
+        self.assertIn("VALUES (%s, 'cash'", campaign_insert)
         self.assertTrue(connection.committed)
         self.assertFalse(connection.rolled_back)
 
@@ -150,21 +152,21 @@ class AdminGameCodeTests(unittest.TestCase):
         self.assertEqual(result["reason"], "daily_limit")
         lock_queries = [sql for sql, params in cursor.executed if "FROM users WHERE telegram_id=%s FOR UPDATE" in sql]
         self.assertTrue(lock_queries)
-        daily_query = next((sql, params) for sql, params in cursor.executed if "gift_campaign_redemptions r" in sql)
+        daily_query = next((sql, params) for sql, params in cursor.executed if "FROM gift_campaign_redemptions" in sql)
         self.assertEqual(daily_query[1], ("123456",))
         self.assertTrue(connection.rolled_back)
         self.assertFalse(connection.committed)
         self.assertFalse(any("UPDATE users SET promo_pending_balance" in sql for sql, _ in cursor.executed))
 
-    def test_successful_code_redemption_credits_only_restricted_promo_balance(self):
+    def test_successful_code_redemption_credits_normal_bot_balance_immediately(self):
         cursor = FakeCursor([
-            (91, 41, 1, 0, True, "game batch", "bonus", 50, 5, False, "active", None, None),
+            (91, 41, 1, 0, True, "bot balance batch", "cash", 50, 5, False, "active", None, None),
             (0, "player-1"),
-            None,  # no prior qualifying promo code in the previous 24 hours
-            None,  # no legacy admin bonus gift in the previous 24 hours
+            None,  # no earlier campaign-code redemption in the previous 24 hours
+            None,  # no earlier admin gift-code redemption in the previous 24 hours
             None,  # no prior redemption in this campaign
             (0,),  # campaign-wide usage count
-            (50,),  # resulting restricted balance
+            (50,),  # resulting ordinary bot balance
         ])
         connection = FakeConnection(cursor)
         get_connection, put_connection = self._db_patches(connection)
@@ -173,9 +175,45 @@ class AdminGameCodeTests(unittest.TestCase):
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["amount"], 50)
-        self.assertEqual(result["reward_type"], "bonus")
+        self.assertEqual(result["reward_type"], "cash")
         self.assertTrue(connection.committed)
-        self.assertTrue(any("UPDATE users SET promo_pending_balance" in sql for sql, _ in cursor.executed))
+        balance_update = next(sql for sql, _ in cursor.executed if "UPDATE users SET bot_balance" in sql)
+        self.assertIn("RETURNING bot_balance", balance_update)
+        self.assertFalse(any("UPDATE users SET promo_pending_balance" in sql for sql, _ in cursor.executed))
+        self.assertIn("رصيد البوت العادي القابل للسحب", result["message"])
+        self.assertIn("50 ل.س جديدة", result["message"])
+
+    def test_campaign_code_is_blocked_after_any_admin_gift_code_in_last_24_hours(self):
+        cursor = FakeCursor([
+            (91, 41, 1, 0, True, "bot balance batch", "cash", 50, 5, False, "active", None, None),
+            (0, "player-1"),
+            None,  # no earlier campaign redemption
+            (987,),  # earlier single admin-created gift code
+        ])
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection:
+            result = repository.redeem_campaign_code("JUDE-PLAY-C41-AAA111", "123456")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "daily_limit")
+        self.assertTrue(connection.rolled_back)
+        self.assertFalse(any("UPDATE users SET bot_balance" in sql for sql, _ in cursor.executed))
+
+    def test_single_admin_cash_code_is_blocked_after_campaign_code_in_last_24_hours(self):
+        cursor = FakeCursor([
+            (7, "ADMIN:99", None, 20, False),  # gift code
+            (0,),  # locked user's current bot balance
+            (321,),  # recent campaign-code redemption
+        ])
+        connection = FakeConnection(cursor)
+        get_connection, put_connection = self._db_patches(connection)
+        with get_connection, put_connection:
+            success, message = repository.redeem_gift("JUDE-CASH-ABC12345", "123456")
+
+        self.assertFalse(success)
+        self.assertIn("كود واحد فقط كل 24 ساعة", message)
+        self.assertTrue(connection.rolled_back)
         self.assertFalse(any("UPDATE users SET bot_balance" in sql for sql, _ in cursor.executed))
 
     def test_game_deposit_reserves_and_failure_refund_preserves_restricted_balance(self):
@@ -264,7 +302,7 @@ class AdminGameCodeTests(unittest.TestCase):
             self.assertFalse(ok)
             execute_query.assert_not_called()
 
-    def test_batch_announcement_is_copy_ready_and_identifies_restricted_balance(self):
+    def test_batch_announcement_is_copy_ready_and_identifies_withdrawable_balance(self):
         messages = format_game_code_batch_announcements(
             ["JUDE-PLAY-C1-AAA111", "JUDE-PLAY-C1-BBB222"], 50, 3
         )
@@ -272,8 +310,8 @@ class AdminGameCodeTests(unittest.TestCase):
         self.assertIn("50 ل.س جديدة", messages[0])
         self.assertIn("2 أكواد", messages[0])
         self.assertIn("3 مستفيدين", messages[0])
-        self.assertIn("رصيد الشحن المقيّد", messages[0])
-        self.assertIn("لا يمكن سحبه نقداً", messages[0])
+        self.assertIn("رصيد البوت العادي القابل للسحب", messages[0])
+        self.assertIn("كود إداري واحد فقط خلال كل 24 ساعة", messages[0])
         self.assertIn("JUDE-PLAY-C1-AAA111", messages[0])
         self.assertIn("كيف تستلم هديتك؟", messages[0])
 
@@ -299,7 +337,7 @@ class AdminGameCodeTests(unittest.TestCase):
         alert = format_code_redemption_alert(
             code="JUDE-PLAY-C1-AAA111", player_name="Player", player_username="tester",
             player_id=123, game_username="game-user", amount=50,
-            reward_label="رصيد مقيّد لشحن iChancy", issuer="ADMIN:7",
+            reward_label="رصيد البوت العادي القابل للسحب", issuer="ADMIN:7",
             total_uses=3, remaining_uses=2, redeemed_at="2026-12-18 20:00:00",
         )
         self.assertIn("Player", alert)

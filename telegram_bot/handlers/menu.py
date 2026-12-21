@@ -4326,7 +4326,7 @@ async def gift_redeem_callback(callback: CallbackQuery, state: FSMContext):
         return
     await safe_edit_text(
         callback.message,
-        "🎟️ <b>استرداد كود هدية</b>\n\nأرسل الآن الكود الذي تريد استرداده. يُسمح باستخدام كود واحد كل 24 ساعة لكل معرّف تيليغرام. أكواد شحن اللعبة تُضاف فوراً لرصيد مقيّد ولا يمكن سحبها مباشرة:",
+        "🎟️ <b>استرداد كود هدية</b>\n\nأرسل الآن الكود الذي تريد استرداده. يُسمح باسترداد كود إداري واحد فقط خلال كل 24 ساعة لكل معرّف تيليغرام. أكواد دفعات الأدمن تضيف قيمتها فوراً إلى رصيد البوت العادي القابل للسحب:",
         parse_mode="HTML"
     )
     await state.set_state(BotStates.entering_gift_code_to_redeem)
@@ -4354,7 +4354,7 @@ async def process_gift_redeem(message: Message, state: FSMContext):
             amount = int(gift_data.get('amount') or gift_data.get('reward_amount') or 0)
             normalized_code = str(code).strip().upper()
             if normalized_code.startswith(('JUDE-PLAY-', 'MEGA-PLAY-')):
-                type_label = "رصيد مقيّد لشحن iChancy"
+                type_label = "رصيد البوت العادي القابل للسحب"
             elif normalized_code.startswith(('JUDE-BONUS-', 'MEGA-BONUS-', 'CAESAR-BONUS-')) or gift_data.get('reward_type') == 'bonus':
                 type_label = "رصيد مكافآت اللعب غير القابل للسحب"
             else:

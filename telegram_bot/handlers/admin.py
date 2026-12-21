@@ -4039,7 +4039,7 @@ async def adm_game_codes_create_callback(callback: CallbackQuery, state: FSMCont
     await state.clear()
     await safe_edit_text(
         callback.message,
-        "🎟️ <b>إنشاء دفعة أكواد لشحن اللعبة</b>\n\nكم كوداً تريد إنشاءه؟\nالعدد المسموح: <code>1–10</code>.",
+        "🎟️ <b>إنشاء دفعة أكواد رصيد عادي</b>\n\nكم كوداً تريد إنشاءه؟\nالعدد المسموح: <code>1–10</code>.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[premium_button(text="⛔ إلغاء", callback_data="adm_game_codes_cancel")]]),
         parse_mode="HTML",
     )
@@ -4114,7 +4114,7 @@ async def admin_game_codes_users_message(message: Message, state: FSMContext):
         f"👥 صلاحية كل كود: <code>{uses}</code> أشخاص\n"
         f"🔁 أقصى عدد استخدامات: <code>{count * uses:,}</code>\n"
         f"💰 أقصى التزام إجمالي: <code>{total:,} ل.س جديدة</code>\n\n"
-        "كل مستفيد يحصل على رصيد مخصص لشحن اللعبة فقط، ولا يمكن سحبه مباشرة. يُسمح لكل معرّف تيليغرام باسترداد كود واحد كل 24 ساعة.\n\nهل تؤكد إنشاء الأكواد؟",
+        "كل مستفيد يحصل على المبلغ مباشرة في رصيد البوت العادي القابل للسحب. يُسمح لكل معرّف تيليغرام باسترداد كود إداري واحد فقط خلال كل 24 ساعة.\n\nهل تؤكد إنشاء الأكواد؟",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [premium_button(text="✅ تأكيد وإنشاء الأكواد", callback_data="adm_game_codes_confirm")],
             [premium_button(text="⛔ إلغاء", callback_data="adm_game_codes_cancel")],
@@ -4156,7 +4156,7 @@ async def admin_game_codes_confirm_callback(callback: CallbackQuery, state: FSMC
             f"👥 المستخدمون المسموحون لكل كود: <code>{result['users_per_code']}</code>\n"
             f"💰 أقصى التزام: <code>{result['total_budget']:,} ل.س جديدة</code>\n\n"
             "📋 <b>الأكواد ستصل برسائل مرتبة وقابلة للنسخ أدناه.</b>\n\n"
-            "⚠️ احفظ الأكواد وشاركها مع المستفيدين فقط. الرصيد الناتج عنها يُضاف فور الاسترداد إلى رصيد مخصص لشحن اللعبة، ولا يدخل في رصيد السحب.",
+            "⚠️ احفظ الأكواد وشاركها مع المستفيدين فقط. المبلغ يُضاف فور استرداد الكود إلى رصيد البوت العادي القابل للسحب. يُسمح بكود إداري واحد لكل مستخدم خلال 24 ساعة.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [premium_button(text="📊 متابعة حالة الأكواد", callback_data="adm_game_codes_status")],
                 [premium_button(text="🎟️ إنشاء دفعة أخرى", callback_data="adm_game_codes_create")],

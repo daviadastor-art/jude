@@ -2134,7 +2134,7 @@ def get_gift_campaign_codes(campaign_id):
 
 
 def create_admin_game_code_batch(admin_id, code_count, amount, users_per_code):
-    """Create unique game-credit codes; value is reserved for the next successful game top-up."""
+    """Create admin codes that immediately credit ordinary, withdrawable bot balance."""
     count, amount_int, uses = int(code_count), int(amount), int(users_per_code)
     if not (1 <= count <= 100 and ADMIN_GIFT_CODE_MIN_AMOUNT <= amount_int <= ADMIN_GIFT_CODE_MAX_AMOUNT and 1 <= uses <= 1000):
         return {'ok': False, 'reason': 'invalid_values'}
@@ -2151,11 +2151,11 @@ def create_admin_game_code_batch(admin_id, code_count, amount, users_per_code):
             INSERT INTO gift_campaigns
                 (name, reward_type, code_mode, reward_amount, max_redemptions,
                  requires_ichancy, status, starts_at, ends_at, created_by)
-            VALUES (%s, 'bonus', 'unique', %s, %s, FALSE, 'active', CURRENT_TIMESTAMP,
+            VALUES (%s, 'cash', 'unique', %s, %s, FALSE, 'active', CURRENT_TIMESTAMP,
                     CURRENT_TIMESTAMP + INTERVAL '100 years', %s)
             RETURNING id
             """,
-            (f'أكواد شحن اللعبة — {datetime.now(SYRIA_TZ):%Y-%m-%d %H:%M}', amount_int, count * uses, str(admin_id))
+            (f'أكواد رصيد البوت — {datetime.now(SYRIA_TZ):%Y-%m-%d %H:%M}', amount_int, count * uses, str(admin_id))
         )
         batch_id = int(cursor.fetchone()[0])
         codes = []
@@ -2398,30 +2398,26 @@ def redeem_campaign_code(code, receiver_id):
         if requires_ichancy and not user[1]:
             conn.rollback()
             return {'found': True, 'ok': False, 'reason': 'ichancy_required', 'message': 'هذه الحملة متاحة للمستخدمين الذين لديهم حساب iChancy مرتبط.'}
-        if normalized.startswith(('JUDE-PLAY-', 'JUDE-BONUS-', 'CAESAR-BONUS-')):
-            cursor.execute(
-                """SELECT r.id FROM gift_campaign_redemptions r
-                   JOIN gift_campaign_codes cc ON cc.id=r.code_id
-                   WHERE r.user_telegram_id=%s
-                     AND (UPPER(cc.code) LIKE 'JUDE-PLAY-%%' OR UPPER(cc.code) LIKE 'JUDE-BONUS-%%' OR UPPER(cc.code) LIKE 'CAESAR-BONUS-%%')
-                     AND r.redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                   LIMIT 1""",
-                (receiver_tid,)
-            )
-            if cursor.fetchone():
-                conn.rollback()
-                return {'found': True, 'ok': False, 'reason': 'daily_limit', 'message': '⏳ يُسمح باستخدام كود واحد فقط كل 24 ساعة لكل معرّف تيليغرام.'}
-            cursor.execute(
-                """SELECT id FROM gifts
-                   WHERE receiver_telegram_id=%s AND sender_telegram_id LIKE 'ADMIN:%%'
-                     AND (UPPER(code) LIKE 'JUDE-BONUS-%%' OR UPPER(code) LIKE 'CAESAR-BONUS-%%')
-                     AND redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                   LIMIT 1""",
-                (receiver_tid,)
-            )
-            if cursor.fetchone():
-                conn.rollback()
-                return {'found': True, 'ok': False, 'reason': 'daily_limit', 'message': '⏳ يُسمح باستخدام كود واحد فقط كل 24 ساعة لكل معرّف تيليغرام.'}
+        cursor.execute(
+            """SELECT id FROM gift_campaign_redemptions
+               WHERE user_telegram_id=%s
+                 AND redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+               LIMIT 1""",
+            (receiver_tid,)
+        )
+        if cursor.fetchone():
+            conn.rollback()
+            return {'found': True, 'ok': False, 'reason': 'daily_limit', 'message': '⏳ يُسمح باسترداد كود واحد فقط كل 24 ساعة لكل معرّف تيليغرام.'}
+        cursor.execute(
+            """SELECT id FROM gifts
+               WHERE receiver_telegram_id=%s AND sender_telegram_id LIKE 'ADMIN:%%'
+                 AND redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+               LIMIT 1""",
+            (receiver_tid,)
+        )
+        if cursor.fetchone():
+            conn.rollback()
+            return {'found': True, 'ok': False, 'reason': 'daily_limit', 'message': '⏳ يُسمح باسترداد كود واحد فقط كل 24 ساعة لكل معرّف تيليغرام.'}
         cursor.execute(
             "SELECT id FROM gift_campaign_redemptions WHERE campaign_id=%s AND user_telegram_id=%s",
             (campaign_id, receiver_tid)
@@ -2453,12 +2449,12 @@ def redeem_campaign_code(code, receiver_id):
         )
         if normalized.startswith('JUDE-PLAY-'):
             cursor.execute(
-                """UPDATE users SET promo_pending_balance=COALESCE(promo_pending_balance,0)+%s
-                   WHERE telegram_id=%s RETURNING promo_pending_balance""",
+                """UPDATE users SET bot_balance=COALESCE(bot_balance,0)+%s
+                   WHERE telegram_id=%s RETURNING bot_balance""",
                 (amount_int, receiver_tid)
             )
-            promo_balance = int((cursor.fetchone() or [0])[0] or 0)
-            message = f'تم تفعيل الكود وإضافة {amount_int:,} ل.س إلى رصيد أكواد مقيّد لشحن حساب اللعبة فقط؛ لا يمكن سحبه مباشرة. رصيد الأكواد المتبقي للشحن: {promo_balance:,} ل.س.'
+            bot_balance = int((cursor.fetchone() or [0])[0] or 0)
+            message = f'تم تفعيل الكود وإضافة {amount_int:,} ل.س جديدة مباشرة إلى رصيد البوت العادي القابل للسحب. رصيدك الحالي: {bot_balance:,} ل.س جديدة.'
         elif reward_type == 'bonus':
             cursor.execute("UPDATE users SET bonus_balance=COALESCE(bonus_balance,0)+%s WHERE telegram_id=%s", (amount_int, receiver_tid))
             message = f"تمت إضافة {amount_int:,} ل.س إلى رصيد مكافآت اللعب من حملة {campaign_name}."
@@ -2528,25 +2524,6 @@ def redeem_gift(code, receiver_id):
             conn.rollback()
             return False, "عذراً، هذا الكود مخصص لشخص آخر فقط!"
 
-        # 🔒 حماية عروض السوشال ميديا (Anti-Greed Guard): منع لاعب واحد من التهام جميع أكواد البونص المنشورة معاً
-        # إذا كان الكود بونص عام صادر من المشرف (ADMIN:...) ومتاح للجميع (بدون تخصيص شخصي)،
-        # نفحص هل قام هذا المستخدم باسترداد كود بونص عام آخر خلال آخر 24 ساعة.
-        if str(sender_telegram_id or '').startswith('ADMIN:') and not dedicated_receiver and is_bonus_gift:
-            cursor.execute(
-                """
-                SELECT id FROM gifts
-                WHERE receiver_telegram_id = %s
-                  AND sender_telegram_id LIKE 'ADMIN:%%'
-                  AND (UPPER(code) LIKE 'JUDE-BONUS-%%' OR UPPER(code) LIKE 'CAESAR-BONUS-%%')
-                  AND redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                LIMIT 1
-                """,
-                (receiver_tid,)
-            )
-            if cursor.fetchone():
-                conn.rollback()
-                return False, "⏳ عذراً! لقد قمت باسترداد كود بونص مجاني اليوم بالفعل. لضمان تكافؤ الفرص واستفادة أكبر عدد من اللاعبين من عروض السوشال ميديا، يُسمح باسترداد كود بونص عام واحد لكل لاعب خلال 24 ساعة. تابعنا للحصول على العروض القادمة!"
-
         # قفل صف المستلم أيضاً لضمان تحديث الرصيد بأمان
         cursor.execute(
             "SELECT bot_balance FROM users WHERE telegram_id = %s FOR UPDATE",
@@ -2557,13 +2534,22 @@ def redeem_gift(code, receiver_id):
             conn.rollback()
             return False, "لم يتم العثور على حسابك. الرجاء استخدام /start أولاً ثم حاول مجدداً."
 
-        if str(sender_telegram_id or '').startswith('ADMIN:') and not dedicated_receiver and is_bonus_gift:
+        if str(sender_telegram_id or '').startswith('ADMIN:'):
             cursor.execute(
                 """SELECT r.id FROM gift_campaign_redemptions r
                    JOIN gift_campaign_codes cc ON cc.id=r.code_id
                    WHERE r.user_telegram_id=%s
-                     AND (UPPER(cc.code) LIKE 'JUDE-PLAY-%%' OR UPPER(cc.code) LIKE 'JUDE-BONUS-%%' OR UPPER(cc.code) LIKE 'CAESAR-BONUS-%%')
                      AND r.redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                   LIMIT 1""",
+                (receiver_tid,)
+            )
+            if cursor.fetchone():
+                conn.rollback()
+                return False, "⏳ يُسمح باستخدام كود واحد فقط كل 24 ساعة لكل معرّف تيليغرام."
+            cursor.execute(
+                """SELECT id FROM gifts
+                   WHERE receiver_telegram_id=%s AND sender_telegram_id LIKE 'ADMIN:%%'
+                     AND redeemed_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
                    LIMIT 1""",
                 (receiver_tid,)
             )
