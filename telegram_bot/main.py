@@ -1056,6 +1056,9 @@ async def on_startup(dispatcher: Dispatcher, bot: Bot):
         dispatcher.include_router(onboarding.router)
         dispatcher.include_router(menu.router)
         dispatcher.include_router(admin.router)
+        # A free-text reply must never consume a payment, support or admin input.
+        from telegram_bot.handlers import chat_replies
+        dispatcher.include_router(chat_replies.router)
         routers_registered = True
 
     commands = [

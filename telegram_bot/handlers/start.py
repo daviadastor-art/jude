@@ -7,7 +7,7 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, ReactionTypeEmoji, WebAppInfo, ReplyKeyboardRemove
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.filters import Command, CommandObject, StateFilter
+from aiogram.filters import Command, CommandObject
 from config import settings
 from config.currency import format_new
 import database.repository as repo
@@ -779,24 +779,21 @@ async def ai_quick_callback(callback: CallbackQuery, state: FSMContext):
     await _deliver_ai_answer(callback.message, state, str(callback.from_user.id), question)
 
 
-@router.message(AIAssistantState.waiting_for_question)
+@router.message(AIAssistantState.waiting_for_question, F.chat.type == "private")
 async def ai_assistant_answer_handler(message: Message, state: FSMContext):
-    """استقبال سؤال المستخدم وإرساله إلى Groq AI."""
-    telegram_id = str(message.from_user.id)
+    """Use the same instant replies and model fallback as private chat."""
     question = (message.text or '').strip()
-
-    if not question:
-        return
 
     if question.startswith('/'):
         # أمر → الخروج من وضع المساعد
         await state.clear()
         return
 
-    await _deliver_ai_answer(message, state, telegram_id, question)
+    from telegram_bot.handlers.chat_replies import respond
+    await respond(message, state, explicit=True)
 
 
-async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: str, question: str):
+async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: str, question: str, *, idle=False):
     """المنطق المشترك: توجيه الدعم، حدّ المعدّل، الاستدعاء، ثم رسالة منسّقة مع أزرار ملوّنة."""
     from telegram_bot.ai_assistant import (
         AI_BUSY_MESSAGE,
@@ -817,7 +814,8 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
 
     # Support routing is a deterministic bot action, not an AI-generated instruction.
     if intent == "support":
-        await state.clear()
+        if not idle:
+            await state.clear()
         await message.answer(
             "🔔 <b>فريق الدعم جاهز لمساعدتك!</b>\n\n"
             "اضغط الزر تحت وراسلهم مباشرة، وبيردّوا عليك بأقرب وقت.",
@@ -827,7 +825,8 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
         return
 
     if not GROQ_API_KEY:
-        await state.clear()
+        if not idle:
+            await state.clear()
         await message.answer(
             html.escape(AI_UNAVAILABLE_MESSAGE),
             reply_markup=get_ai_fallback_keyboard(question),
@@ -841,7 +840,8 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
         await message.answer(html.escape(AI_BUSY_MESSAGE), parse_mode="HTML")
         return
     if blocked == "limit":
-        await state.clear()
+        if not idle:
+            await state.clear()
         await message.answer(
             html.escape(AI_RATE_LIMIT_MESSAGE),
             reply_markup=get_ai_fallback_keyboard(question),
@@ -871,7 +871,8 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
         mark_inflight(telegram_id, False)
 
     # Answer one question per turn; «سؤال آخر» reopens the chat with the saved context.
-    await state.clear()
+    if not idle:
+        await state.clear()
     ok = answer != AI_UNAVAILABLE_MESSAGE
     if ok:
         answer = enforce_ai_payment_action_line(answer, question)
@@ -886,26 +887,3 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
         await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
     except Exception:
         await message.answer(answer if ok else AI_UNAVAILABLE_MESSAGE, reply_markup=keyboard)
-
-
-@router.message(StateFilter(None), F.chat.type == "private", F.text, ~F.text.startswith("/"))
-async def private_service_shortcut(message: Message, state: FSMContext):
-    from aiogram.dispatcher.event.bases import SkipHandler
-
-    text = _normalize_ai_intent_text(message.text)
-    if text in {"رصيد", "رصيدي", "كم رصيدي", "القائمة", "القائمه", "مرحبا", "هلا", "السلام عليكم"}:
-        await cmd_home(message, state)
-        return
-    keyboard = get_ai_action_keyboard(message.text)
-    if not keyboard:
-        raise SkipHandler
-    intent = get_ai_action_intent(message.text)
-    reply = {
-        "deposit_bot": "لشحن رصيد البوت اضغط الزر واختار وسيلة الإيداع 👇",
-        "withdraw_bot": "لسحب رصيدك من البوت اختار وسيلة السحب من هون 👇",
-        "deposit_game": "لشحن حسابك من رصيد البوت اضغط هون 👇",
-        "withdraw_game": "لسحب رصيد iChancy إلى البوت اضغط هون 👇",
-        "gift_redeem": "اضغط الزر ثم أرسل كود الهدية 🎁",
-        "gift_send": "الحد الأدنى 500 ل.س، مرتان يومياً، وعمولة 10% من الهدية.",
-    }.get(intent, "تفضل، فيك تتابع من هون 👇")
-    await message.answer(reply, reply_markup=keyboard)

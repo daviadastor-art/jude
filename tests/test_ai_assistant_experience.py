@@ -151,7 +151,7 @@ class AIAssistantAvailabilityTests(unittest.IsolatedAsyncioTestCase):
             await ai_assistant_answer_handler(message, state)
         state.clear.assert_awaited_once()
         message.answer.assert_awaited_once()
-        self.assertIn("غير متاح حالياً", message.answer.await_args.args[0])
+        self.assertIn("شو بدك تشحن", message.answer.await_args.args[0])
         message.answer_chat_action.assert_not_awaited()
 
     async def test_support_request_routes_directly_even_when_ai_key_is_missing(self):
@@ -362,7 +362,8 @@ class AIAssistantFlowTests(unittest.IsolatedAsyncioTestCase):
         fake = AsyncMock(return_value="💸 سحب رصيد البوت\n\n• خطوة وحدة\n\n👈 اضغط «سحب من البوت».")
         with patch.object(ai_assistant, "GROQ_API_KEY", "test-key"), \
                 patch.object(ai_assistant, "ask_groq", fake):
-            await ai_assistant_answer_handler(message, state)
+            from telegram_bot.handlers.start import _deliver_ai_answer
+            await _deliver_ai_answer(message, state, "987001", message.text)
         kwargs = fake.await_args.kwargs
         self.assertIn("الزر", kwargs["intent_hint"])
         text = message.answer.await_args.args[0]
@@ -378,7 +379,8 @@ class AIAssistantFlowTests(unittest.IsolatedAsyncioTestCase):
         message, state = self._message("شو في عروض؟"), SimpleNamespace(clear=AsyncMock())
         with patch.object(ai_assistant, "GROQ_API_KEY", "test-key"), \
                 patch.object(ai_assistant, "ask_groq", AsyncMock(return_value=ai_assistant.AI_UNAVAILABLE_MESSAGE)):
-            await ai_assistant_answer_handler(message, state)
+            from telegram_bot.handlers.start import _deliver_ai_answer
+            await _deliver_ai_answer(message, state, "987001", message.text)
         self.assertIn("غير متاح حالياً", message.answer.await_args.args[0])
         self.assertIsNotNone(message.answer.await_args.kwargs["reply_markup"])
         self.assertEqual(ai_assistant.get_conversation("987001"), [])
