@@ -36,7 +36,8 @@ class AIAssistantExperienceTests(unittest.TestCase):
         self.assertIsNotNone(keyboard)
         self.assertEqual(len(keyboard.inline_keyboard), 2)
         self.assertEqual(keyboard.inline_keyboard[0][0].text, "تواصل مع الدعم")
-        self.assertEqual(keyboard.inline_keyboard[0][0].url, "https://t.me/jooooood")
+        from config import settings
+        self.assertEqual(keyboard.inline_keyboard[0][0].url, settings.SUPPORT_LINK)
         self.assertEqual(keyboard.inline_keyboard[1][0].text, "عرض القائمة الرئيسية")
         self.assertEqual(keyboard.inline_keyboard[1][0].callback_data, "back_to_main_menu")
 
@@ -306,7 +307,7 @@ class ButtonPaletteTests(unittest.TestCase):
             keyboard = inline.get_main_menu_keyboard(is_admin=True)
         first_row = keyboard.inline_keyboard[0]
         self.assertEqual(len(first_row), 1)
-        self.assertEqual(first_row[0].text, "المساعد الذكي")
+        self.assertEqual(first_row[0].text, "مساعد Jude")
         self.assertEqual(first_row[0].callback_data, "ai_assistant_open")
         self.assertEqual(first_row[0].icon_custom_emoji_id, "6192766679559185650")
 

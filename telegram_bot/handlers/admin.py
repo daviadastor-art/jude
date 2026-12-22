@@ -1,6 +1,8 @@
 from telegram_bot.keyboards.premium import premium_button
 import logging
 import asyncio
+from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt
+from telegram_bot.keyboards.inline import get_deposit_followup_keyboard
 import time
 import random
 import string
@@ -213,7 +215,6 @@ class AdminStates(StatesGroup):
     withdraw_user_message = State()
     withdraw_internal_note = State()
     # 📣 البث الجماعي من أزرار الأدمن
-    broadcast_title = State()
     broadcast_message = State()
     # 🌟 (Update 18) لوحة المتصدرين الأسبوعية
     entering_lb_prize_1 = State()
@@ -392,9 +393,12 @@ async def send_log_message(bot, text, parse_mode="HTML"):
         logger.warning(f"send_log_message failed: {e}")
 
 
-async def notify_user_about_transaction(bot, tx, text):
+async def notify_user_about_transaction(bot, tx, text, *, deposit=False):
     try:
-        await bot.send_message(chat_id=tx['user_telegram_id'], text=text, parse_mode="HTML")
+        extra = {"reply_markup": get_deposit_followup_keyboard()} if deposit else {}
+        await bot.send_message(chat_id=tx['user_telegram_id'], text=text, parse_mode="HTML", **extra)
+        if deposit:
+            await mark_deposit_prompt(bot, tx['user_telegram_id'])
     except Exception as e:
         logger.warning(f"notify user failed: {e}")
 
@@ -1486,23 +1490,14 @@ async def approve_dep_callback(callback: CallbackQuery):
     bonus_net_risk = int(bonus_amount) - bonus_recovered_by_commission
 
     if bonus_amount > 0:
-        user_bonus_parts = []
         log_bonus_parts = []
         if public_bonus_amount > 0 and bonus_rule:
-            user_bonus_parts.append(f"🧧 <b>بونص العرض:</b> <code>{public_bonus_amount:,} SYP</code> — <code>{bonus_rule.get('title')}</code>")
             log_bonus_parts.append(f"🧧 بونص العرض: <code>{public_bonus_amount:,} SYP</code> — <code>{bonus_rule.get('title')}</code>")
         if vip_deposit_bonus > 0:
-            user_bonus_parts.append(f"🏅 <b>بونص VIP {vip_current_tier_name or ''}:</b> <code>{vip_deposit_bonus:,} SYP</code> (<code>{vip_deposit_pct:g}%</code>)")
             log_bonus_parts.append(f"🏅 بونص VIP: <code>{vip_deposit_bonus:,} SYP</code> (<code>{vip_deposit_pct:g}%</code>)")
         if vip_upgrade_reward > 0:
-            user_bonus_parts.append(f"✨ <b>مكافأة ترقية VIP:</b> <code>{vip_upgrade_reward:,} SYP</code> — <code>{vip_upgrade.get('new_tier')}</code>")
             log_bonus_parts.append(f"✨ مكافأة ترقية VIP: <code>{vip_upgrade_reward:,} SYP</code> — <code>{vip_upgrade.get('new_tier')}</code>")
 
-        bonus_user_line = (
-            "\n" + "\n".join(user_bonus_parts) +
-            f"\n🧧 <b>إجمالي البونص المضاف:</b> <code>{bonus_amount:,} SYP</code>" +
-            "\n🧧 <b>أُضيف مباشرة إلى رصيد البوت القابل للسحب</b>"
-        )
         risk_flag = "🔻" if bonus_net_risk > bonus_recovered_by_commission else "🔸"
         bonus_log_line = (
             "\n" + "\n".join(log_bonus_parts) +
@@ -1511,7 +1506,6 @@ async def approve_dep_callback(callback: CallbackQuery):
             f"(يُسترد من العمولة: <code>{bonus_recovered_by_commission:,}</code>)"
         )
     else:
-        bonus_user_line = ""
         bonus_log_line = ""
 
     # 🤝 الإحالات: تفعيل الإحالة عند أول إيداع مقبول، ثم إضافة العمولة فوراً إذا كان صاحب الإحالة مؤهلاً.
@@ -1574,11 +1568,8 @@ async def approve_dep_callback(callback: CallbackQuery):
         notify_user_about_transaction(
             callback.bot,
             tx,
-            f"✅ <b>تم قبول طلب الإيداع</b>\n\n"
-            f"• رقم الطلب: <code>#{tx_id}</code>\n"
-            f"• مبلغ الإيداع: {_fmt_syp_dual(deposit_amount)}"
-            f"{bonus_user_line}\n"
-            f"\n\n💳 <b>رصيدك النقدي بعد المعاملة:</b> {_fmt_syp_dual(new_balance)}"
+            deposit_notice(result, f"#{tx_id}"),
+            deposit=True,
         ),
         label="notify_user(deposit approve)"
     )
@@ -3391,10 +3382,10 @@ async def adm_referrals_toggle_callback(callback: CallbackQuery):
         "🤝 <b>نظام الإحالات</b>\n\n"
         f"الحالة الحالية: <b>{status}</b>\n\n"
         "شرائح العمولة:\n"
-        "• 3 إحالات نشطة = 3%\n"
-        "• 5 إحالات نشطة = 5%\n"
-        "• 10 إحالات نشطة = 10%\n\n"
-        "تُضاف العمولة فوراً إلى رصيد المُحيل عند قبول إيداع مؤهل للمُحال، وتُحسب على مبلغ الإيداع الأساسي فقط."
+        "• من 0 إلى 4 إحالات نشطة = 7%\n"
+        "• من 5 إلى 14 إحالة نشطة = 10%\n"
+        "• 15 إحالة نشطة فأكثر = 12%\n\n"
+        "تُحسب الأرباح أسبوعياً من صافي خسارة المحالين النشطين في اللعبة."
     )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [premium_button(
@@ -3926,11 +3917,11 @@ async def adm_create_bot_gift_callback(callback: CallbackQuery, state: FSMContex
         callback.message,
         "🎟️ <b>إنشاء كود هدية من المشرف</b>\n\n"
         "اختر نوع الكود الذي تريد إنشاءه:\n\n"
-        "🧧 <b>كود بونص:</b> يبدأ بـ <code>JUDE-BONUS-</code> ويضاف إلى رصيد مكافآت اللعب.\n"
+        "🧧 <b>كود بونص:</b> يبدأ بـ <code>JUDE-BONUS-</code> ويضاف إلى رصيد البوت المتاح للشحن والسحب.\n"
         "💳 <b>كود كاش:</b> يبدأ بـ <code>JUDE-CASH-</code> ويضاف إلى رصيد البوت القابل للسحب.\n\n"
         "ملاحظة: الكود يستخدم مرة واحدة فقط، ولا يتم خصم قيمته من رصيد الأدمن.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [premium_button(text="🧧 كود بونص للعب", callback_data="adm_bot_gift_type_bonus")],
+            [premium_button(text="🧧 كود بونص قابل للسحب", callback_data="adm_bot_gift_type_bonus")],
             [premium_button(text="💳 كود كاش قابل للسحب", callback_data="adm_bot_gift_type_cash")],
             [premium_button(text="↩️ عودة للوحة الأدمن", callback_data="caesar_control_panel")]
         ]),
@@ -3949,7 +3940,7 @@ async def adm_bot_gift_type_callback(callback: CallbackQuery, state: FSMContext)
         return
     await state.update_data(bot_gift_type=gift_type)
     prefix = "JUDE-BONUS-" if gift_type == "bonus" else "JUDE-CASH-"
-    label = "بونص للعب" if gift_type == "bonus" else "كاش قابل للسحب"
+    label = "بونص قابل للسحب" if gift_type == "bonus" else "كاش قابل للسحب"
     await safe_edit_text(
         callback.message,
         f"🎟️ <b>إنشاء كود {label}</b>\n\n"
@@ -3986,7 +3977,7 @@ async def process_bot_gift_amount(message: Message, state: FSMContext):
     data = await state.get_data()
     gift_type = data.get('bot_gift_type') or 'bonus'
     prefix = "JUDE-BONUS-" if gift_type == "bonus" else "JUDE-CASH-"
-    type_label = "بونص للعب" if gift_type == "bonus" else "كاش قابل للسحب"
+    type_label = "بونص قابل للسحب" if gift_type == "bonus" else "كاش قابل للسحب"
     code = prefix + ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
     success, msg = await asyncio.to_thread(repo.create_bot_gift, message.from_user.id, amount, code)
@@ -4360,14 +4351,6 @@ async def admin_game_codes_delete_batch_confirm(callback: CallbackQuery):
 # 📣 إرسال الرسائل للمستخدمين من أزرار الأدمن
 # ================================================================
 
-_BROADCAST_TYPES = {
-    'announcement': '📣 إعلان عام',
-    'alert': '🚧 تنبيه',
-    'maintenance': '🛠️ صيانة',
-    'offer': '🧧 عرض',
-    'update': '✨ تحديث',
-}
-
 _BROADCAST_AUDIENCES = {
     'all': 'كل المستخدمين',
     'accepted_terms': 'المستخدمون الذين وافقوا على الشروط',
@@ -4376,18 +4359,11 @@ _BROADCAST_AUDIENCES = {
 }
 
 
-def _broadcast_setup_keyboard():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text=label, callback_data=f"adm_bc_type_{key}")]
-        for key, label in _BROADCAST_TYPES.items()
-    ] + [[premium_button(text="↩️ إلغاء", callback_data="caesar_control_panel")]])
-
-
 def _broadcast_audience_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [premium_button(text=label, callback_data=f"adm_bc_audience_{key}")]
         for key, label in _BROADCAST_AUDIENCES.items()
-    ] + [[premium_button(text="↩️ إلغاء", callback_data="caesar_control_panel")]])
+    ] + [[premium_button(text="↩️ إلغاء", callback_data="adm_bc_cancel")]])
 
 
 def _broadcast_review_keyboard():
@@ -4396,25 +4372,20 @@ def _broadcast_review_keyboard():
          premium_button(text="🧪 إرسال تجربة لنفسي", callback_data="adm_bc_test")],
         [premium_button(text="🛫 تأكيد الإرسال", callback_data="adm_bc_send")],
         [premium_button(text="✏️ تعديل الرسالة", callback_data="adm_broadcast"),
-         premium_button(text="⛔ إلغاء", callback_data="caesar_control_panel")],
+         premium_button(text="⛔ إلغاء", callback_data="adm_bc_cancel")],
     ])
 
 
-def _broadcast_text_for_bot(title, message, message_type):
-    icons = {
-        'announcement': '📣', 'alert': '🚧', 'maintenance': '🛠️',
-        'offer': '🧧', 'update': '✨',
-    }
-    return f"{icons.get(message_type, '📣')} {title}\n\n{message}"
+async def _copy_broadcast(bot, chat_id, data):
+    await bot.copy_message(chat_id=chat_id, from_chat_id=data['broadcast_chat'],
+                           message_id=data['broadcast_msg'])
 
 
 async def _send_admin_broadcast(bot, data, admin_id):
-    """إرسال نفس بث التطبيق مع الحفاظ على HTML entities والإيموجيات المميزة."""
-    audience = data.get('broadcast_audience', 'all')
-    message_type = data.get('broadcast_type', 'announcement')
-    title = html.escape(str(data.get('broadcast_title') or 'تنبيه من الإدارة'))
-    message = str(data.get('broadcast_message_html') or '')
-    text = _broadcast_text_for_bot(title, message, message_type)
+    audience = data['broadcast_audience']
+    message_type = 'announcement'
+    title = data['broadcast_title']
+    message = data['broadcast_message_html']
     targets = await asyncio.to_thread(repo.get_broadcast_targets, audience=audience, limit=20000)
     broadcast_id = await asyncio.to_thread(
         repo.create_broadcast, title, message, audience, message_type,
@@ -4426,7 +4397,7 @@ async def _send_admin_broadcast(bot, data, admin_id):
     last_error = None
     for telegram_id in targets:
         try:
-            await bot.send_message(chat_id=telegram_id, text=text, parse_mode='HTML')
+            await _copy_broadcast(bot, telegram_id, data)
             sent += 1
         except Exception as exc:
             failed += 1
@@ -4444,23 +4415,50 @@ async def admin_broadcast_start_callback(callback: CallbackQuery, state: FSMCont
     if not await ensure_admin_callback(callback):
         return
     await state.clear()
-    await safe_edit_text(callback.message, "📣 <b>إرسال رسالة للمستخدمين</b>\n\n"
-        "اختر نوع الرسالة، ثم حدّد الجمهور وأدخل العنوان والنص للمراجعة قبل الإرسال:", reply_markup=_broadcast_setup_keyboard())
+    await state.set_state(AdminStates.broadcast_message)
+    await safe_edit_text(
+        callback.message,
+        "📣 <b>إرسال رسالة للمستخدمين</b>\n\n"
+        "أرسل نصاً أو صورة مع تعليق أو بدونه. ضَع العنوان والتنسيق والإيموجي المميزة ضمن الرسالة نفسها.\n"
+        "ستظهر معاينة قبل اختيار الجمهور وتأكيد الإرسال.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="⛔ إلغاء", callback_data="adm_bc_cancel")]
+        ]),
+    )
     await safe_answer_callback(callback)
 
 
-@router.callback_query(F.data.startswith("adm_bc_type_"))
-async def admin_broadcast_type_callback(callback: CallbackQuery, state: FSMContext):
+@router.callback_query(F.data == "adm_bc_cancel")
+async def admin_broadcast_cancel(callback: CallbackQuery, state: FSMContext):
     if not await ensure_admin_callback(callback):
         return
-    message_type = callback.data.replace('adm_bc_type_', '', 1)
-    if message_type not in _BROADCAST_TYPES:
-        await safe_answer_callback(callback, 'نوع رسالة غير صالح.', show_alert=True)
+    await state.clear()
+    await caesar_control_panel(callback)
+
+
+@router.message(AdminStates.broadcast_message)
+async def admin_broadcast_message_message(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
         return
-    await state.update_data(broadcast_type=message_type)
-    await safe_edit_text(callback.message, "👥 <b>اختيار الجمهور</b>\n\n"
-        "حدّد فئة المستخدمين التي ستصلها الرسالة:", reply_markup=_broadcast_audience_keyboard())
-    await safe_answer_callback(callback)
+    if message.media_group_id or not (message.text or message.photo):
+        await message.answer("أرسل رسالة نصية أو صورة واحدة فقط.")
+        return
+    try:
+        preview = await message.bot.copy_message(message.chat.id, message.chat.id, message.message_id)
+    except Exception as exc:
+        logger.warning("Broadcast preview failed: %s", exc)
+        await message.answer("تعذّرت معاينة الرسالة. أعد إرسالها.")
+        return
+    raw = (message.text or message.caption or '').strip()
+    await state.update_data(
+        broadcast_chat=message.chat.id, broadcast_msg=preview.message_id,
+        broadcast_title=raw.splitlines()[0][:200] if raw else 'صورة',
+        broadcast_message_html=message.html_text or 'صورة',
+    )
+    await state.set_state(None)
+    controls = await message.answer("👆 هذه معاينة الرسالة. اختر الجمهور:", reply_markup=_broadcast_audience_keyboard())
+    await state.update_data(broadcast_controls=controls.message_id)
 
 
 @router.callback_query(F.data.startswith("adm_bc_audience_"))
@@ -4471,48 +4469,13 @@ async def admin_broadcast_audience_callback(callback: CallbackQuery, state: FSMC
     if audience not in _BROADCAST_AUDIENCES:
         await safe_answer_callback(callback, 'جمهور غير صالح.', show_alert=True)
         return
+    if (await state.get_data()).get('broadcast_controls') != callback.message.message_id:
+        await safe_answer_callback(callback, 'أنشئ الرسالة أولاً.', show_alert=True)
+        return
     await state.update_data(broadcast_audience=audience)
-    await safe_edit_text(callback.message, "📝 أرسل عنوان الرسالة الآن:\n\nمثال: <code>تنبيه من الإدارة</code>", parse_mode='HTML')
-    await state.set_state(AdminStates.broadcast_title)
+    await safe_edit_text(callback.message, f"👥 الجمهور: {_BROADCAST_AUDIENCES[audience]}\n\nتأكيد إرسال الرسالة المعروضة أعلاه؟",
+                         reply_markup=_broadcast_review_keyboard())
     await safe_answer_callback(callback)
-
-
-@router.message(AdminStates.broadcast_title)
-async def admin_broadcast_title_message(message: Message, state: FSMContext):
-    if not await ensure_admin_message(message, state):
-        return
-    title = (message.text or '').strip()
-    if not title or len(title) > 200:
-        await message.answer("⚠️ <b>العنوان غير صالح</b>\n\nأرسل عنواناً لا يتجاوز 200 محرف.", parse_mode="HTML")
-        return
-    await state.update_data(broadcast_title=title)
-    await message.answer(
-        "✍️ <b>نص الرسالة</b>\n\n"
-        "أرسل محتوى الرسالة الآن.\n"
-        "• يمكنك استخدام الإيموجيات والتنسيق.\n"
-        "• سيصل النص للمستخدمين بالشكل نفسه.", parse_mode='HTML')
-    await state.set_state(AdminStates.broadcast_message)
-
-
-@router.message(AdminStates.broadcast_message)
-async def admin_broadcast_message_message(message: Message, state: FSMContext):
-    if not await ensure_admin_message(message, state):
-        return
-    raw_text = message.text or message.caption or ''
-    if not raw_text.strip() or len(raw_text) > 3500:
-        await message.answer("⚠️ <b>نص الرسالة غير صالح</b>\n\nأرسل نصاً غير فارغ لا يتجاوز 3500 محرف.", parse_mode="HTML")
-        return
-    # html_text يحول custom_emoji entities إلى tg-emoji ويحافظ على التنسيق.
-    message_html = getattr(message, 'html_text', None) or getattr(message, 'html_caption', None) or html.escape(raw_text)
-    await state.update_data(broadcast_message_html=message_html)
-    data = await state.get_data()
-    preview = _broadcast_text_for_bot(html.escape(str(data.get('broadcast_title') or 'تنبيه من الإدارة')), message_html, data.get('broadcast_type', 'announcement'))
-    await message.answer(
-        f"👁️ <b>معاينة الرسالة</b>\n\n{preview}\n\n"
-        f"👥 <b>الجمهور:</b> {_BROADCAST_AUDIENCES.get(data.get('broadcast_audience'), '—')}\n\n"
-        "راجع المحتوى والجمهور، ثم اختر الإجراء المناسب:",
-        reply_markup=_broadcast_review_keyboard(), parse_mode='HTML'
-    )
 
 
 @router.callback_query(F.data.in_({"adm_bc_count", "adm_bc_test", "adm_bc_send"}))
@@ -4520,21 +4483,18 @@ async def admin_broadcast_action_callback(callback: CallbackQuery, state: FSMCon
     if not await ensure_admin_callback(callback):
         return
     data = await state.get_data()
-    if not data.get('broadcast_message_html'):
-        await safe_answer_callback(callback, 'أنشئ الرسالة أولاً.', show_alert=True)
+    if data.get('broadcast_controls') != callback.message.message_id or not data.get('broadcast_audience'):
+        await safe_answer_callback(callback, 'أنشئ الرسالة واختر الجمهور أولاً.', show_alert=True)
         return
     action = callback.data.replace('adm_bc_', '')
-    audience = data.get('broadcast_audience', 'all')
-    message_type = data.get('broadcast_type', 'announcement')
-    title = html.escape(str(data.get('broadcast_title') or 'تنبيه من الإدارة'))
-    text = _broadcast_text_for_bot(title, data['broadcast_message_html'], message_type)
+    audience = data['broadcast_audience']
     if action == 'count':
         targets = await asyncio.to_thread(repo.get_broadcast_targets, audience=audience, limit=20000)
         await safe_answer_callback(callback, f"عدد المستلمين: {len(targets):,}", show_alert=True)
         return
     if action == 'test':
         try:
-            await callback.bot.send_message(chat_id=callback.from_user.id, text=text, parse_mode='HTML')
+            await _copy_broadcast(callback.bot, callback.from_user.id, data)
             await safe_answer_callback(callback, '✔️ وصلت رسالة التجربة إلى محادثتك.', show_alert=True)
         except Exception as exc:
             logger.warning('Admin broadcast test failed: %s', exc)

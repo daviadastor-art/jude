@@ -29,7 +29,7 @@ def _external_balances(snapshot):
         except (TypeError, ValueError):
             merchant_text = html.escape(str(merchant_balance))
         values.append(f"رصيد التاجر: <code>{merchant_text}</code>")
-    return " | ".join(values) or "غير متاح من مزود الدفع"
+    return "\n".join(values) or "غير متاح من مزود الدفع"
 
 
 def _recent_transaction_line(transaction):
@@ -114,7 +114,7 @@ async def build_deposit_audit_block(
         f"• اسم تيليغرام: <code>{username}</code>\n"
         f"• Player ID: <code>{player_id}</code>\n"
         f"• اسم حساب اللعبة: <code>{game_username}</code>\n"
-        f"• تاريخ إنشاء الحساب: <code>{created_at}</code> | مستوى VIP: <code>{vip_tier}</code>\n"
+        f"• تاريخ إنشاء الحساب: <code>{created_at}</code>\n• مستوى VIP: <code>{vip_tier}</code>\n"
         "\n💰 <b>تفاصيل الإضافة والأرصدة</b>\n"
         f"• قيمة الإيداع المضافة: {_syp(deposit_added)}\n"
         f"• قيمة البونص الفعلية: {_syp(bonus_added)}\n"
@@ -129,6 +129,6 @@ async def build_deposit_audit_block(
         "<i>لقطات الرصيد خارجية للقراءة فقط؛ لا يقوم هذا التقرير بأي حركة على محفظة الكاشير.</i>\n"
         "\n📊 <b>سجل اللاعب</b>\n"
         f"• إجمالي العمليات: <code>{int(stats.get('total') or 0)}</code>\n"
-        f"• مقبولة: <code>{int(stats.get('approved') or 0)}</code> | معلّقة: <code>{int(stats.get('pending') or 0)}</code> | مرفوضة: <code>{int(stats.get('rejected') or 0)}</code>\n"
+        f"• مقبولة: <code>{int(stats.get('approved') or 0)}</code>\n• معلّقة: <code>{int(stats.get('pending') or 0)}</code>\n• مرفوضة: <code>{int(stats.get('rejected') or 0)}</code>\n"
         f"• آخر عمليتين:\n{recent_text}"
     )

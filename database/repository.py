@@ -306,15 +306,8 @@ def get_referrals_count(referrer_id):
 
 
 def get_referral_percent_by_active_count(active_count):
-    """شرائح عمولة الإحالات: 3=3%, 5=5%, 10=10%."""
-    active_count = int(active_count or 0)
-    if active_count >= 10:
-        return 10
-    if active_count >= 5:
-        return 5
-    if active_count >= 3:
-        return 3
-    return 0
+    count = int(active_count or 0)
+    return 12 if count >= 15 else 10 if count >= 5 else 7
 
 
 def activate_referral_if_needed(referred_id):
@@ -426,7 +419,6 @@ def credit_referral_commission_if_applicable(referrer_id, referred_id, transacti
     """إضافة عمولة الإحالة فوراً لرصيد صاحب الإحالة إذا كان مؤهلاً.
 
     العمولة تُحسب على مبلغ الإيداع الأساسي فقط، بدون البونصات.
-    إذا كان لدى صاحب الإحالة أقل من 3 إحالات نشطة، لا تُضاف عمولة.
     """
     conn = None
     cursor = None
@@ -1679,16 +1671,25 @@ def reset_withdraw_preliminary_notification(tx_id):
 
 
 def get_withdraw_admin_summary(telegram_id):
-    row = DatabaseManager.execute_query_dict(
-        """SELECT
-             COUNT(*) FILTER (WHERE type ILIKE 'deposit%%' AND status = 'approved') AS deposits_count,
-             COALESCE(SUM(amount) FILTER (WHERE type ILIKE 'deposit%%' AND status = 'approved'), 0) AS deposits_total,
-             COALESCE(SUM(amount) FILTER (WHERE type = 'withdraw_bot' AND status = 'approved'), 0) AS withdrawals_total,
-             COUNT(*) FILTER (WHERE type = 'withdraw_bot' AND status = 'approved') AS paid_withdrawals_count
-           FROM transactions WHERE user_telegram_id = %s""",
-        (str(telegram_id),), fetch='one',
+    tid = str(telegram_id)
+    return DatabaseManager.execute_query_dict(
+        """WITH codes AS (
+             SELECT amount FROM gifts WHERE receiver_telegram_id = %s AND is_redeemed
+             UNION ALL
+             SELECT reward_amount FROM gift_campaign_redemptions WHERE user_telegram_id = %s
+           )
+           SELECT
+             COUNT(*) FILTER (WHERE type = 'deposit_bot') AS deposits_count,
+             COALESCE(SUM(amount) FILTER (WHERE type = 'deposit_bot'), 0) AS deposits_total,
+             COUNT(*) FILTER (WHERE type = 'deposit_to_game') AS game_count,
+             COALESCE(SUM(amount) FILTER (WHERE type = 'deposit_to_game'), 0) AS game_total,
+             (SELECT COUNT(*) FROM codes) AS codes_count,
+             (SELECT COALESCE(SUM(amount), 0) FROM codes) AS codes_total,
+             COALESCE(SUM(amount) FILTER (WHERE type = 'withdraw_bot'), 0) AS withdrawals_total,
+             COUNT(*) FILTER (WHERE type = 'withdraw_bot') AS paid_withdrawals_count
+           FROM transactions WHERE user_telegram_id = %s AND status IN ('approved','completed')""",
+        (tid, tid, tid), fetch='one',
     ) or {}
-    return row
 
 
 def get_oxapay_transaction_by_ref(track_id=None, order_id=None):
@@ -1929,6 +1930,11 @@ def get_transaction_stats_for_user(telegram_id):
 ADMIN_GIFT_CODE_MIN_AMOUNT = 10
 ADMIN_GIFT_CODE_MAX_AMOUNT = 200
 
+def gift_net_amount(amount):
+    # Fees are rounded down to whole SYP.
+    return amount - amount // 10
+
+
 def create_gift(sender_id, amount, code, receiver_id=None):
     """إنشاء كود إهداء رصيد من مستخدم لمستخدم بشكل ذري وآمن.
 
@@ -1941,8 +1947,8 @@ def create_gift(sender_id, amount, code, receiver_id=None):
     receiver_tid = str(receiver_id) if receiver_id else None
     amount_int = int(amount)
 
-    if amount_int <= 0:
-        return False, "قيمة كود الهدية غير صالحة!"
+    if amount_int < 500:
+        return False, "الحد الأدنى للإهداء 500 ل.س."
 
     try:
         conn = DatabaseManager.get_connection()
@@ -1957,6 +1963,16 @@ def create_gift(sender_id, amount, code, receiver_id=None):
         if not sender_row:
             conn.rollback()
             return False, "لم يتم العثور على حسابك. الرجاء استخدام /start أولاً."
+
+        cursor.execute(
+            """SELECT COUNT(*) FROM gifts WHERE sender_telegram_id = %s
+               AND created_at >= (date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Damascus')
+                                  AT TIME ZONE 'Asia/Damascus')""",
+            (sender_tid,)
+        )
+        if cursor.fetchone()[0] >= 2:
+            conn.rollback()
+            return False, "وصلت لحد الإهداء اليومي (مرتين). جرّب غداً بتوقيت سوريا."
 
         sender_balance = int(sender_row[0] or 0)
         if sender_balance < amount_int:
@@ -1981,7 +1997,7 @@ def create_gift(sender_id, amount, code, receiver_id=None):
             INSERT INTO gifts (sender_telegram_id, receiver_telegram_id, code, amount, is_redeemed)
             VALUES (%s, %s, %s, %s, FALSE)
             """,
-            (sender_tid, receiver_tid, code, amount_int)
+            (sender_tid, receiver_tid, code, gift_net_amount(amount_int))
         )
 
         conn.commit()
@@ -2455,9 +2471,6 @@ def redeem_campaign_code(code, receiver_id):
             )
             bot_balance = int((cursor.fetchone() or [0])[0] or 0)
             message = f'تم تفعيل الكود وإضافة {amount_int:,} ل.س جديدة مباشرة إلى رصيد البوت العادي القابل للسحب. رصيدك الحالي: {bot_balance:,} ل.س جديدة.'
-        elif reward_type == 'bonus':
-            cursor.execute("UPDATE users SET bonus_balance=COALESCE(bonus_balance,0)+%s WHERE telegram_id=%s", (amount_int, receiver_tid))
-            message = f"تمت إضافة {amount_int:,} ل.س إلى رصيد مكافآت اللعب من حملة {campaign_name}."
         else:
             cursor.execute("UPDATE users SET bot_balance=COALESCE(bot_balance,0)+%s WHERE telegram_id=%s", (amount_int, receiver_tid))
             message = f"تمت إضافة {amount_int:,} ل.س إلى رصيدك القابل للسحب من حملة {campaign_name}."
@@ -2513,8 +2526,6 @@ def redeem_gift(code, receiver_id):
 
         gift_id, sender_telegram_id, dedicated_receiver, amount, is_redeemed = gift
         amount_int = int(amount)
-        code_upper = normalized_code.upper()
-        is_bonus_gift = code_upper.startswith('JUDE-BONUS-') or code_upper.startswith('CAESAR-BONUS-')
 
         if is_redeemed:
             conn.rollback()
@@ -2572,18 +2583,11 @@ def redeem_gift(code, receiver_id):
             conn.rollback()
             return False, "لقد تم استخدام هذا الكود مسبقاً!"
 
-        if is_bonus_gift:
-            cursor.execute(
-                "UPDATE users SET bonus_balance = COALESCE(bonus_balance, 0) + %s WHERE telegram_id = %s",
-                (amount_int, receiver_tid)
-            )
-            success_msg = f"تهانينا! تم تفعيل كود بونص بنجاح وإضافة {amount_int:,} ل.س إلى رصيد مكافآت اللعب."
-        else:
-            cursor.execute(
-                "UPDATE users SET bot_balance = COALESCE(bot_balance, 0) + %s WHERE telegram_id = %s",
-                (amount_int, receiver_tid)
-            )
-            success_msg = f"تهانينا! تم تفعيل كود كاش بنجاح وإضافة {amount_int:,} ل.س إلى رصيدك القابل للسحب."
+        cursor.execute(
+            "UPDATE users SET bot_balance = COALESCE(bot_balance, 0) + %s WHERE telegram_id = %s",
+            (amount_int, receiver_tid)
+        )
+        success_msg = f"تهانينا! تم تفعيل كود الهدية وإضافة {amount_int:,} ل.س إلى رصيد البوت المتاح للشحن والسحب."
 
         conn.commit()
         return True, success_msg
@@ -2858,15 +2862,7 @@ def get_user_details(telegram_id):
 # ==================== 🤝 عمولات الإحالات القابلة للسحب (Revenue Share) ====================
 
 def get_affiliate_percent_by_active_count(active_count):
-    """شرائح أرباح الإحالات من خسارة المحالين الأسبوعية — قابلة للسحب."""
-    active_count = int(active_count or 0)
-    if active_count >= 10:
-        return 2.0
-    if active_count >= 5:
-        return 1.5
-    if active_count >= 3:
-        return 1.0
-    return 0.0
+    return get_referral_percent_by_active_count(active_count)
 
 
 def has_affiliate_commission_for_week(referrer_id, referred_id, week_start):

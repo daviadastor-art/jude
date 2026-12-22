@@ -52,8 +52,12 @@ DAILY_REPORT_ENABLED = os.getenv('DAILY_REPORT_ENABLED', 'true').lower() == 'tru
 AGENT_BALANCE_ALERT_THRESHOLD = int(os.getenv('AGENT_BALANCE_ALERT_THRESHOLD', '100000'))
 
 # Support Handles
-SUPPORT_LINK = os.getenv('SUPPORT_LINK', 'https://t.me/jooooood')
-SUPPORT_USERNAME = os.getenv('SUPPORT_USERNAME', '@jooooood')
+SUPPORT_USERNAME = os.getenv('SUPPORT_USERNAME', '@juderobert').strip() or '@juderobert'
+if SUPPORT_USERNAME.lstrip('@').lower() == 'jooooood':
+    SUPPORT_USERNAME = '@juderobert'
+SUPPORT_LINK = os.getenv('SUPPORT_LINK', '').strip()
+if not SUPPORT_LINK or SUPPORT_LINK.rstrip('/').lower() == 'https://t.me/jooooood':
+    SUPPORT_LINK = 'https://t.me/' + SUPPORT_USERNAME.lstrip('@')
 
 # Public iChancy Links
 WEBSITE_URL = os.getenv('WEBSITE_URL', 'https://www.ichancy100.com')

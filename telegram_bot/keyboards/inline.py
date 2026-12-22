@@ -50,61 +50,43 @@ def get_wheel_url():
 
 
 def get_main_menu_keyboard(is_admin=False):
-    keyboard = [[
-        premium_button(
-            text="المساعد الذكي",
-            callback_data="ai_assistant_open",
-            icon_custom_emoji_id="6192766679559185650",
-        )
-    ]]
-    # User Mini App access is temporarily hidden until its display issue is fixed.
-    if is_admin:
-        keyboard.append([
-            premium_button(text="🛠️ لوحة تحكم الإدارة", callback_data="admin_panel")
-        ])
-
-    keyboard.extend([
+    keyboard = [
+        [premium_button(text="مساعد Jude", callback_data="ai_assistant_open", style="success", icon_custom_emoji_id="6192766679559185650")],
         [
-            premium_button(text="💸 سحب من البوت", callback_data="withdraw_bot", icon_custom_emoji_id="5949580468708973688"),
-            premium_button(text="➕ شحن البوت", callback_data="deposit_bot", icon_custom_emoji_id="5949676517062613621")
+            premium_button(text="💸 سحب من البوت", callback_data="withdraw_bot", style="danger", icon_custom_emoji_id="5949580468708973688"),
+            premium_button(text="➕ شحن البوت", callback_data="deposit_bot", style="success", icon_custom_emoji_id="5949676517062613621"),
         ],
         [
-            premium_button(text="💸 سحب من iChancy", callback_data="withdraw_game_acc", icon_custom_emoji_id="5949437596621872513"),
-            premium_button(text="➕ شحن iChancy", callback_data="deposit_game_acc", icon_custom_emoji_id="5949437596621872513")
+            premium_button(text="سحب من iChancy", callback_data="withdraw_game_acc", style="danger", icon_custom_emoji_id="5949437596621872513"),
+            premium_button(text="شحن iChancy", callback_data="deposit_game_acc", style="success", icon_custom_emoji_id="5949437596621872513"),
         ],
-        [premium_button(text="🧭 حساب iChancy", callback_data="ichancy_menu")],
+        [premium_button(text="حساب iChancy", callback_data="ichancy_menu", style="primary", icon_custom_emoji_id="5949437596621872513")],
         [premium_button(text="JudeSpin", callback_data="wheel_menu", icon_custom_emoji_id="5859717477860122503", style="success")],
         [
-            premium_button(text="🧧 إهداء رصيد", callback_data="gift_send"),
-            premium_button(text="🎟️ كود هدية", callback_data="gift_redeem")
+            premium_button(text="🧧 إهداء رصيد", callback_data="gift_send", style="success"),
+            premium_button(text="🎟️ كود هدية", callback_data="gift_redeem", style="success"),
         ],
         [
-            premium_button(text="🪙 الإحالات", callback_data="referral_menu"),
-            premium_button(text="🔁 السجل", callback_data="history_menu")
+            premium_button(text="🪙 الإحالات", callback_data="referral_menu", style="primary"),
+            premium_button(text="🔁 السجل", callback_data="history_menu", style="primary"),
         ],
+        [premium_button(text="🗂️ رسالة للإدارة", url=settings.SUPPORT_LINK, style="primary")],
         [
-            premium_button(text="🗂️ رسالة للإدارة", url=getattr(settings, 'SUPPORT_LINK', 'https://t.me/jooooood')),
-            premium_button(text="📨 تواصل معنا", url=getattr(settings, 'FORCE_SUBSCRIPTION_INVITE_URL', 'https://t.me/Jude_1Jude'))
+            premium_button(text="🧭 فتح الموقع", web_app=WebAppInfo(url=repo.get_button_link('website_url')), style="primary"),
+            premium_button(text="📚 Facebook البوت", url=repo.get_button_link('betting_url'), style="primary"),
         ],
-        [
-            premium_button(text="📍 الشروط", callback_data="show_terms_only"),
-            premium_button(text="💬 الشروحات", web_app=WebAppInfo(url=get_guides_url()))
-        ],
-        [
-            premium_button(text="✨ مسابقات Jude Robert", callback_data="contests_menu"),
-            premium_button(text="🕹️ ألعاب iChancy", web_app=WebAppInfo(url=repo.get_button_link('games_url')))
-        ],
-        [premium_button(text="🧧 العروض والبونصات", callback_data="offers_menu")],
-        [premium_button(text="🏅 المتصدرون الأسبوعيون", callback_data="weekly_leaderboard_menu")],
-        [premium_button(text="🎟️ بطاقات التوقع", callback_data="prediction_cards_menu")],
-        [
-            premium_button(text="🧭 فتح الموقع", web_app=WebAppInfo(url=repo.get_button_link('website_url'))),
-            premium_button(text="📲 تحميل التطبيق", url=repo.get_button_link('app_download_url'))
-        ],
-        [premium_button(text="📚 Facebook البوت", url=repo.get_button_link('betting_url'))]
-    ])
-
+    ]
+    if is_admin:
+        keyboard.append([premium_button(text="🛠️ لوحة تحكم الإدارة", callback_data="admin_panel")])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
+
+
+def get_deposit_followup_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="شحن كامل الرصيد في حساب iChancy", callback_data="deposit_full_balance",
+                        style="success", icon_custom_emoji_id="5949437596621872513")],
+        [premium_button(text="⛔ إلغاء", callback_data="deposit_followup_cancel", style="danger")],
+    ])
 
 
 def get_ichancy_submenu(has_account=False):

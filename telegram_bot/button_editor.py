@@ -462,12 +462,13 @@ def seed_common_catalog() -> None:
     try:
         from telegram_bot.keyboards.inline import (
             get_terms_keyboard, get_captcha_keyboard, get_main_menu_keyboard,
-            get_ichancy_submenu,
+            get_ichancy_submenu, get_deposit_followup_keyboard,
         )
         from telegram_bot.handlers.admin import get_admin_keyboard, get_admin_dashboard_keyboard
 
         builders = (
             get_terms_keyboard,
+            get_deposit_followup_keyboard,
             get_captcha_keyboard,
             lambda: get_main_menu_keyboard(False),
             lambda: get_main_menu_keyboard(True),

@@ -47,6 +47,8 @@ from database.connection import DatabaseManager
 from telegram_bot.middlewares.terms_check import TermsCheckMiddleware, invalidate_user_status_cache
 from telegram_bot.middlewares.performance import SlowUpdateMiddleware
 from telegram_bot.handlers import start, menu, admin, onboarding
+from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt
+from telegram_bot.keyboards.inline import get_deposit_followup_keyboard
 from telegram_bot import leaderboard as lb_engine
 from telegram_bot import button_editor
 from telegram_bot.backup import run_backup_and_send
@@ -443,15 +445,15 @@ async def generate_daily_report(bot: Bot, report_date=None):
 
         deposit_line = (
             f"├─ الطلبات المنشأة: <code>{num(deposit_stats.get('request_count'))}</code>\n"
-            f"├─ المقبولة: <code>{num(deposit_stats.get('successful_count'))} • {money(deposit_stats.get('successful_amount'))} ل.س</code>\n"
-            f"├─ قيد المراجعة: <code>{num(deposit_stats.get('pending_count'))} • {money(deposit_stats.get('pending_amount'))} ل.س</code>\n"
-            f"└─ مرفوضة/فاشلة/ملغاة: <code>{num(deposit_stats.get('unsuccessful_count'))} • {money(deposit_stats.get('unsuccessful_amount'))} ل.س</code>"
+            f"├─ المقبولة: <code>{num(deposit_stats.get('successful_count'))}</code>\n    المبلغ: <code>{money(deposit_stats.get('successful_amount'))} ل.س</code>\n"
+            f"├─ قيد المراجعة: <code>{num(deposit_stats.get('pending_count'))}</code>\n    المبلغ: <code>{money(deposit_stats.get('pending_amount'))} ل.س</code>\n"
+            f"└─ مرفوضة/فاشلة/ملغاة: <code>{num(deposit_stats.get('unsuccessful_count'))}</code>\n    المبلغ: <code>{money(deposit_stats.get('unsuccessful_amount'))} ل.س</code>"
         )
         withdrawal_line = (
             f"├─ الطلبات المنشأة: <code>{num(withdrawal_stats.get('request_count'))}</code>\n"
-            f"├─ المقبولة: <code>{num(withdrawal_stats.get('successful_count'))} • {money(withdrawal_stats.get('successful_amount'))} ل.س</code>\n"
-            f"├─ قيد المراجعة: <code>{num(withdrawal_stats.get('pending_count'))} • {money(withdrawal_stats.get('pending_amount'))} ل.س</code>\n"
-            f"└─ مرفوضة/فاشلة/ملغاة: <code>{num(withdrawal_stats.get('unsuccessful_count'))} • {money(withdrawal_stats.get('unsuccessful_amount'))} ل.س</code>"
+            f"├─ المقبولة: <code>{num(withdrawal_stats.get('successful_count'))}</code>\n    المبلغ: <code>{money(withdrawal_stats.get('successful_amount'))} ل.س</code>\n"
+            f"├─ قيد المراجعة: <code>{num(withdrawal_stats.get('pending_count'))}</code>\n    المبلغ: <code>{money(withdrawal_stats.get('pending_amount'))} ل.س</code>\n"
+            f"└─ مرفوضة/فاشلة/ملغاة: <code>{num(withdrawal_stats.get('unsuccessful_count'))}</code>\n    المبلغ: <code>{money(withdrawal_stats.get('unsuccessful_amount'))} ل.س</code>"
         )
 
         payment_lines = []
@@ -495,15 +497,15 @@ async def generate_daily_report(bot: Bot, report_date=None):
             "💱 <b>تفصيل الإيداع والسحب حسب طريقة الدفع</b>\n" + payment_section + "\n\n"
             "🎮 <b>حركة اللعبة خلال اليوم</b>\n"
             f"├─ اللاعبون النشطون على اللعبة: <code>{num(game_stats.get('active_players'))}</code>\n"
-            f"├─ شحن اللعبة المكتمل: <code>{num(game_stats.get('game_load_count'))} عملية • {money(game_stats.get('game_load_amount'))} ل.س</code>\n"
-            f"├─ السحب من اللعبة المكتمل: <code>{num(game_stats.get('game_withdraw_count'))} عملية • {money(game_stats.get('game_withdraw_amount'))} ل.س</code>\n"
-            f"├─ شحن لعبة معلّق أُنشئ اليوم: <code>{num(game_stats.get('pending_game_load_count'))} • {money(game_stats.get('pending_game_load_amount'))} ل.س</code>\n"
+            f"├─ شحن اللعبة المكتمل: <code>{num(game_stats.get('game_load_count'))} عملية</code>\n    المبلغ: <code>{money(game_stats.get('game_load_amount'))} ل.س</code>\n"
+            f"├─ السحب من اللعبة المكتمل: <code>{num(game_stats.get('game_withdraw_count'))} عملية</code>\n    المبلغ: <code>{money(game_stats.get('game_withdraw_amount'))} ل.س</code>\n"
+            f"├─ شحن لعبة معلّق أُنشئ اليوم: <code>{num(game_stats.get('pending_game_load_count'))}</code>\n    المبلغ: <code>{money(game_stats.get('pending_game_load_amount'))} ل.س</code>\n"
             f"└─ عمليات لعبة كبيرة (≥ 1,000,000): <code>{num(game_stats.get('large_game_operations'))}</code>\n\n"
             "🧾 <b>قرارات المراجعة التي نُفذت اليوم</b>\n" + review_section + "\n\n"
             "🧩 <b>بقية أنواع العمليات وحالاتها</b>\n" + other_section + "\n\n"
             "⏳ <b>طلبات الإيداع والسحب المعلّقة الآن (رصيد قائمة الانتظار)</b>\n"
-            f"├─ إيداعات معلّقة حاليًا: <code>{num(current_deposit_count)} • {money(current_pending.get('deposit_bot', {}).get('amount'))} ل.س</code>\n"
-            f"└─ سحوبات معلّقة حاليًا: <code>{num(current_withdrawal_count)} • {money(current_pending.get('withdraw_bot', {}).get('amount'))} ل.س</code>\n\n"
+            f"├─ إيداعات معلّقة حاليًا: <code>{num(current_deposit_count)}</code>\n    المبلغ: <code>{money(current_pending.get('deposit_bot', {}).get('amount'))} ل.س</code>\n"
+            f"└─ سحوبات معلّقة حاليًا: <code>{num(current_withdrawal_count)}</code>\n    المبلغ: <code>{money(current_pending.get('withdraw_bot', {}).get('amount'))} ل.س</code>\n\n"
             "🏦 <b>الأرصدة الحالية وقت إعداد التقرير — ليست حركة اليوم</b>\n"
             f"├─ مجموع أرصدة المستخدمين في البوت: <code>{money(total_bot_balance)} ل.س</code>\n"
             f"├─ مجموع أرصدة اللعبة المسجلة للمستخدمين: <code>{money(game_stats.get('game_wallet_balance'))} ل.س</code>\n"
@@ -3947,17 +3949,12 @@ async def oxapay_webhook_handler(request):
         await send_oxapay_deposit_log(request.app['bot'], payload, tx, result, event='webhook')
         if result.get('ok') and result.get('deposit_added') and not result.get('already_processed'):
             try:
-                bonus_text = f"\n🧧 البونص: <code>{result.get('bonus_added', 0):,} ل.س</code>" if result.get('bonus_added') else ''
                 await request.app['bot'].send_message(
                     chat_id=result['telegram_id'],
-                    text=(
-                        "✅ <b>تأكد شحن USDT بنجاح</b>\n\n"
-                        "تمت إضافة المبلغ إلى رصيدك.\n\n"
-                        f"• 🪙 المبلغ المضاف: <code>{result['deposit_added']:,} ل.س جديدة</code>{bonus_text}\n"
-                        f"• 💳 رصيدك الجديد: <code>{result['new_balance']:,} ل.س جديدة</code>\n"
-                        f"• 🧷 رقم المعاملة: <code>{html.escape(str(result.get('tx_hash') or payload.get('track_id') or ''))}</code>"
-                    ), parse_mode='HTML'
+                    text=deposit_notice(result, result.get('tx_hash') or payload.get('track_id')),
+                    reply_markup=get_deposit_followup_keyboard(), parse_mode="HTML",
                 )
+                await mark_deposit_prompt(request.app['bot'], result['telegram_id'])
             except Exception as notify_error:
                 logger.warning(f"OxaPay user notification failed: {notify_error}")
         if result.get('ok'):
@@ -4011,6 +4008,7 @@ async def send_oxapay_deposit_log(bot, payload, tx=None, result=None, event='cre
 def main():
     bot = Bot(token=settings.BOT_TOKEN)
     dp = Dispatcher()
+    bot.deposit_fsm = dp.fsm
     app = web.Application()
     app['bot'] = bot
 

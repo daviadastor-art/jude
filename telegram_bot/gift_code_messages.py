@@ -12,12 +12,8 @@ def _safe_text(value):
 
 def format_single_code_announcement(code, amount, gift_type="bonus"):
     amount = int(amount)
-    if gift_type == "cash":
-        reward_line = f"💰 الكود يضيف <b>{amount:,} ل.س جديدة</b> مجاناً إلى رصيدك النقدي في البوت."
-        wallet_line = "ℹ️ تضاف الهدية إلى رصيد البوت النقدي القابل للسحب."
-    else:
-        reward_line = f"💰 الكود يضيف <b>{amount:,} ل.س جديدة</b> مجاناً إلى رصيد مكافآت اللعب."
-        wallet_line = "ℹ️ الهدية مخصصة للعب ولا تُضاف إلى رصيد السحب النقدي."
+    reward_line = f"💰 الكود يضيف <b>{amount:,} ل.س جديدة</b> مجاناً إلى رصيدك النقدي في البوت."
+    wallet_line = "ℹ️ يمكنك شحن حساب المنصة بهذا الرصيد أو سحبه."
     return (
         "🎁✨ هدية مجانية وصلت! ✨🎁\n"
         "━━━━━━━━━━━━━━━\n"

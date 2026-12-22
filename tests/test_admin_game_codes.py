@@ -326,10 +326,11 @@ class AdminGameCodeTests(unittest.TestCase):
 
     def test_single_announcement_names_reward_destination_and_one_use(self):
         bonus = format_single_code_announcement("JUDE-BONUS-ABC12345", 10, "bonus")
-        cash = format_single_code_announcement("MEGA-CASH-ABC12345", 200, "cash")
+        cash = format_single_code_announcement("JUDE-CASH-ABC12345", 200, "cash")
         self.assertIn("صالح لأول مستفيد فقط", bonus)
-        self.assertIn("رصيد مكافآت اللعب", bonus)
-        self.assertIn("رصيد البوت النقدي القابل للسحب", cash)
+        for announcement in (bonus, cash):
+            self.assertIn("شحن حساب المنصة بهذا الرصيد أو سحبه", announcement)
+            self.assertNotIn("رصيد مكافآت اللعب", announcement)
         self.assertIn("10 ل.س جديدة", bonus)
         self.assertIn("200 ل.س جديدة", cash)
 

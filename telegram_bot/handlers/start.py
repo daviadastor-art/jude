@@ -7,7 +7,7 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, ReactionTypeEmoji, WebAppInfo, ReplyKeyboardRemove
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.filters import Command, CommandObject
+from aiogram.filters import Command, CommandObject, StateFilter
 from config import settings
 from config.currency import format_new
 import database.repository as repo
@@ -101,7 +101,18 @@ AI_PAYMENT_ROUTES = {
 
 def get_ai_action_intent(question: str):
     """Return the single best-matching supported bot action for a user request."""
-    text = f" {_normalize_ai_intent_text(question)} "
+    normalized = _normalize_ai_intent_text(question)
+    simple = {
+        "شحن": "deposit_bot", "اشحن": "deposit_bot", "ايداع": "deposit_bot",
+        "سحب": "withdraw_bot", "اسحب": "withdraw_bot", "سحب رصيد": "withdraw_bot",
+        "شحن ايشانسي": "deposit_game", "شحن المنصه": "deposit_game", "شحن المنصة": "deposit_game",
+        "سحب ايشانسي": "withdraw_game", "سحب من المنصة": "withdraw_game",
+        "اهداء": "gift_send", "كود": "gift_redeem", "هدية": "gift_redeem",
+        "احالات": "referrals", "سجل": "history", "دعم": "support", "judespin": "wheel",
+    }
+    if normalized in simple:
+        return simple[normalized]
+    text = f" {normalized} "
     has_money_action = any(
         f" {_normalize_ai_intent_text(word)} " in text
         for word in ("شحن", "اشحن", "سحب", "اسحب", "ايداع", "اودع", "عبي")
@@ -875,3 +886,26 @@ async def _deliver_ai_answer(message: Message, state: FSMContext, telegram_id: s
         await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
     except Exception:
         await message.answer(answer if ok else AI_UNAVAILABLE_MESSAGE, reply_markup=keyboard)
+
+
+@router.message(StateFilter(None), F.chat.type == "private", F.text, ~F.text.startswith("/"))
+async def private_service_shortcut(message: Message, state: FSMContext):
+    from aiogram.dispatcher.event.bases import SkipHandler
+
+    text = _normalize_ai_intent_text(message.text)
+    if text in {"رصيد", "رصيدي", "كم رصيدي", "القائمة", "القائمه", "مرحبا", "هلا", "السلام عليكم"}:
+        await cmd_home(message, state)
+        return
+    keyboard = get_ai_action_keyboard(message.text)
+    if not keyboard:
+        raise SkipHandler
+    intent = get_ai_action_intent(message.text)
+    reply = {
+        "deposit_bot": "لشحن رصيد البوت اضغط الزر واختار وسيلة الإيداع 👇",
+        "withdraw_bot": "لسحب رصيدك من البوت اختار وسيلة السحب من هون 👇",
+        "deposit_game": "لشحن حسابك من رصيد البوت اضغط هون 👇",
+        "withdraw_game": "لسحب رصيد iChancy إلى البوت اضغط هون 👇",
+        "gift_redeem": "اضغط الزر ثم أرسل كود الهدية 🎁",
+        "gift_send": "الحد الأدنى 500 ل.س، مرتان يومياً، وعمولة 10% من الهدية.",
+    }.get(intent, "تفضل، فيك تتابع من هون 👇")
+    await message.answer(reply, reply_markup=keyboard)

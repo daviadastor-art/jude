@@ -8,6 +8,9 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import datetime
 from contextlib import suppress
 from aiogram import Router, F
+from aiogram.filters import StateFilter
+from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt
+from telegram_bot.keyboards.inline import get_deposit_followup_keyboard
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, WebAppInfo, FSInputFile, InputMediaPhoto
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -589,7 +592,9 @@ async def start_gift_flow(target_message, user_id, state: FSMContext, edit=False
     await _deliver_flow_message(
         target_message,
         f"🧧 <b>إهداء رصيد</b>\n\nرصيدك الحالي: <code>{safe_balance(user):,} ل.س جديدة</code>\n\n"
-        "أرسل المبلغ الذي تريد تحويله إلى كود هدية (بالليرة السورية):",
+        "الحد الأدنى 500 ل.س، مرتان يومياً بتوقيت سوريا.\n"
+        "تُخصم عمولة 10% من المبلغ. مثلاً إذا أرسلت 500 يصل 450 ل.س.\n\n"
+        "أرسل المبلغ الذي تريد إهداءه:",
         edit=edit,
     )
     await state.set_state(BotStates.entering_gift_amount)
@@ -601,7 +606,7 @@ def format_deposit_admin_message(tx_id, telegram_id, username, amount, currency,
     gateway_name = gateway_labels.get(gateway, gateway.upper())
     msg = (
         "📨 <b>طلب إيداع جديد</b>\n\n"
-        f"🔖 <b>رقم الطلب:</b> <code>#{tx_id}</code>\n"
+        f"🔖 <b>رقم الطلب:</b> <code>#{tx_id}</code>\n━━━━━━━━━━━━━━━\n"
         f"🧑‍💼 <b>المستخدم:</b> {username_text}\n"
         f"💬 <b>Telegram ID:</b> <code>{telegram_id}</code>\n"
     )
@@ -610,7 +615,7 @@ def format_deposit_admin_message(tx_id, telegram_id, username, amount, currency,
     if player_id:
         msg += f"🗝️ <b>Player ID:</b> <code>{player_id}</code>\n"
     msg += (
-        f"🪙 <b>المبلغ الأصلي:</b> <code>{amount:,} {currency}</code>\n"
+        f"━━━━━━━━━━━━━━━\n🪙 <b>المبلغ الأصلي:</b> <code>{amount:,} {currency}</code>\n"
         f"💹 <b>المكافئ بالليرة:</b> {_fmt_syp_dual(amount_syp)}\n"
         f"💳 <b>الوسيلة:</b> <code>{gateway_name}</code>\n"
         f"🔢 <b>الإثبات:</b> <code>{transfer_number}</code>\n"
@@ -650,8 +655,8 @@ def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gat
         f"📤 <b>طلب سحب #{tx_id} — ⏳ بانتظار موافقة الإدارة</b>\n"
         "عند الموافقة اليدوية يُسجَّل التحويل بعد تنفيذه من الإدارة؛ والتحويل الآلي متاح فقط للوسائل المدعومة.\n"
         "━━━━━━━━━━━━━━━\n"
-        f"👤 <b>اللاعب:</b> {name_text} • {username_text}\n"
-        f"🔢 <b>معرّفه:</b> {html.escape(str(player_id or 'غير متوفر'))} • <b>آيدي:</b> <code>{telegram_id}</code>\n"
+        f"👤 <b>اللاعب:</b> {name_text}\n💬 <b>تيليغرام:</b> {username_text}\n"
+        f"🔢 <b>معرّفه:</b> {html.escape(str(player_id or 'غير متوفر'))}\n🆔 <b>آيدي تيليغرام:</b> <code>{telegram_id}</code>\n"
     )
     if ichancy_username:
         msg += f"🎮 <b>حساب iChancy:</b> <code>{html.escape(str(ichancy_username))}</code>\n"
@@ -668,8 +673,12 @@ def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gat
         +
         "━━━━━━━━━━━━━━━\n"
         f"💰 <b>رصيده المتاح بعد الحجز:</b> {_fmt_syp_dual(user_balance_before)}\n"
-        f"📊 <b>إيداعات مقبولة:</b> {int(summary.get('deposits_count') or 0)} • <b>إجمالي الإيداعات:</b> {int(float(summary.get('deposits_total') or 0)):,} ل.س\n"
-        f"• <b>إجمالي السحوبات المدفوعة:</b> {int(float(summary.get('withdrawals_total') or 0)):,} ل.س • عددها: {int(summary.get('paid_withdrawals_count') or 0)}\n"
+        f"📊 <b>إيداعات مقبولة:</b> {int(summary.get('deposits_count') or 0)}\n💰 <b>إجمالي الإيداعات:</b> {int(float(summary.get('deposits_total') or 0)):,} ل.س\n"
+        f"🎮 <b>عدد شحنات iChancy:</b> {int(summary.get('game_count') or 0):,}\n"
+        f"💳 <b>إجمالي شحن iChancy:</b> {int(summary.get('game_total') or 0):,} ل.س\n"
+        f"🎟️ <b>عدد الأكواد المستردة:</b> {int(summary.get('codes_count') or 0):,}\n"
+        f"🎁 <b>إجمالي رصيد الأكواد:</b> {int(summary.get('codes_total') or 0):,} ل.س\n"
+        f"• <b>إجمالي السحوبات المدفوعة:</b> {int(float(summary.get('withdrawals_total') or 0)):,} ل.س\n📊 <b>عدد السحوبات:</b> {int(summary.get('paid_withdrawals_count') or 0)}\n"
         f"🎁 <b>رصيد مكافآت اللعب الحالي:</b> {int(bonus_balance or 0):,} ل.س (ليس إجمالي المكافآت التاريخي; لا يوجد بونص مُفعّل إذا كان الرصيد صفراً)\n"
         f"⚡ <b>التحويل الآلي:</b> {'متاح عبر شام كاش فقط' if gateway in {'sham_syp', 'sham_usd'} else 'غير متاح لهذه الوسيلة؛ يتطلب تأكيد التحويل اليدوي'}\n"
         f"🕒 <b>وقت الطلب:</b> <code>{html.escape(str(request_time))}</code>\n"
@@ -679,7 +688,7 @@ def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gat
         "• موافق (سحب يدوي): يُستخدم بعد أن يحوّل المشرف المبلغ بنفسه.\n"
         "• قبول مبدئي / قيد التجهيز: إشعار للمستخدم فقط، دون تحويل أو تعديل الرصيد.\n"
         "• رفض: يطلب سبباً ثم يعيد المبلغ المحجوز وفق المسار الحالي.\n"
-        "• ملاحظة: ملاحظة داخلية في المجموعة. • مراسلة: رسالة مباشرة للمستخدم."
+        "• ملاحظة: ملاحظة داخلية في المجموعة.\n• مراسلة: رسالة مباشرة للمستخدم."
     )
     return msg
 
@@ -863,7 +872,7 @@ async def deposit_to_player_game(
             f"🧧 بونص اللعب المرفق: {bonus_amount:,} ل.س جديدة\n"
             f"🎟️ رصيد الأكواد المستخدم: {promo_amount:,} ل.س جديدة\n"
             f"💹 الإجمالي المحوّل: {api_total_to_game:,} ل.س جديدة\n"
-            f"📍 المعاملة: <code>#{tx_id}</code> • ✅ تمّت"
+            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت"
             f"{balance_details}\n"
             f"\n👛 رصيد المستخدم في البوت بعد الشحن: {int(confirmation.get('bot_balance') or 0):,} ل.س جديدة\n"
             "ℹ️ أرصدة المنصة تُقرأ قبل العملية وبعدها وقد تتأثر بحركة متزامنة لمستخدمين آخرين.\n"
@@ -1042,7 +1051,7 @@ async def withdraw_from_player_game(
             f"🕹️ حساب اللعبة: {player_id}\n"
             f"💹 المسحوب من اللعبة: {int(amount_nsp):,} ل.س جديدة\n"
             f"🔷 المبلغ الكامل المضاف لرصيد البوت: {cash_credited:,} ل.س جديدة\n"
-            f"📍 المعاملة: <code>#{tx_id}</code> • ✅ تمّت"
+            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت"
             f"{balance_details}\n"
             f"\n👛 رصيد المستخدم في البوت: {int(settlement.get('old_balance') or 0):,} ← {int(settlement.get('new_balance') or 0):,} ل.س جديدة\n"
             "ℹ️ أرصدة المنصة تُقرأ قبل العملية وبعدها وقد تتأثر بحركة متزامنة لمستخدمين آخرين.\n"
@@ -1261,28 +1270,13 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
         except Exception as e:
             logger.warning(f"Auto {provider_label} referral activation failed: {e}")
 
-    bonus_lines = []
-    if public_bonus_amount > 0 and bonus_rule:
-        bonus_lines.append(f"🧧 بونص العرض: <code>{public_bonus_amount:,} ل.س جديدة</code> — <code>{html.escape(str(bonus_rule.get('title') or 'عرض'))}</code>")
-    if vip_deposit_bonus > 0:
-        bonus_lines.append(f"🏅 بونص VIP: <code>{vip_deposit_bonus:,} ل.س جديدة</code> (<code>{vip_deposit_pct:g}%</code>)")
-    if vip_upgrade_reward > 0:
-        bonus_lines.append(f"✨ مكافأة ترقية VIP: <code>{vip_upgrade_reward:,} ل.س جديدة</code>")
-    bonus_text = ("\n" + "\n".join(bonus_lines) + f"\n🧧 إجمالي البونص: <code>{bonus_amount:,} ل.س جديدة</code>") if bonus_amount > 0 else ""
-
     user = await asyncio.to_thread(repo.get_user, tx['user_telegram_id'])
     await bot.send_message(
         chat_id=tx['user_telegram_id'],
-        text=(
-            f"✔️ <b>تم التحقق من حوالة {provider_label} تلقائياً وقبول الإيداع!</b>\n\n"
-            f"📍 رقم الطلب: <code>#{tx_id}</code>\n"
-            f"🔢 رقم العملية: <code>{html.escape(str(external_ref or '—'))}</code>\n"
-            f"🪙 مبلغ الإيداع: {_fmt_syp_dual(deposit_amount)}"
-            f"{bonus_text}\n"
-            f"🔷 رصيدك النقدي الآن: {_fmt_syp_dual(safe_balance(user))}"
-        ),
-        parse_mode="HTML"
+        text=deposit_notice(result, f"#{tx_id} · {provider_label} · {external_ref or '—'}"),
+        reply_markup=get_deposit_followup_keyboard(), parse_mode="HTML",
     )
+    await mark_deposit_prompt(bot, tx['user_telegram_id'])
     auto_log_text = (
         f"✔️ <b>قبول إيداع {provider_label} تلقائي</b>\n\n"
         f"📍 الطلب: <code>#{tx_id}</code>\n"
@@ -1837,6 +1831,14 @@ async def _apply_oxapay_status(bot, tx, payment):
     return await asyncio.to_thread(repo.complete_oxapay_payment_atomic, payload)
 
 
+async def _show_crypto_deposit(callback, tx_id, result):
+    await callback.message.edit_text(
+        deposit_notice(result, f"USDT #{tx_id}"),
+        reply_markup=get_deposit_followup_keyboard(), parse_mode="HTML",
+    )
+    await mark_deposit_prompt(callback.bot, callback.from_user.id)
+
+
 @router.callback_query(F.data.startswith("usdt_check_"))
 async def check_oxapay_payment_callback(callback: CallbackQuery):
     tx_id = callback.data.replace("usdt_check_", "", 1)
@@ -1862,13 +1864,7 @@ async def check_oxapay_payment_callback(callback: CallbackQuery):
         return
     result = await _apply_oxapay_status(callback.bot, tx, payment)
     if result.get('deposit_added'):
-        await callback.message.edit_text(
-            "✅ <b>تم تأكيد شحن USDT وإضافة الرصيد بنجاح</b>\n\n"
-            f"🪙 تمت إضافة: <code>{result['deposit_added']:,} ل.س جديدة</code>\n"
-            f"🎁 البونص: <code>{result.get('bonus_added', 0):,} ل.س</code>\n"
-            f"💰 رصيدك الجديد: <code>{result['new_balance']:,} ل.س جديدة</code>",
-            reply_markup=get_user_menu_keyboard(callback.from_user.id), parse_mode="HTML",
-        )
+        await _show_crypto_deposit(callback, tx_id, result)
         return
     text, status = format_oxapay_status(tx, payment)
     if result.get('reason') == 'amount_mismatch':
@@ -1907,7 +1903,10 @@ async def cancel_oxapay_payment_callback(callback: CallbackQuery):
     status = str(payment.get('status') or '').strip().lower()
     if status in _OXAPAY_FINAL_STATUSES:
         result = await _apply_oxapay_status(callback.bot, tx, payment)
-        if result.get('deposit_added') or result.get('already_processed'):
+        if result.get('deposit_added'):
+            await _show_crypto_deposit(callback, tx_id, result)
+            return
+        if result.get('already_processed'):
             await callback.message.edit_text(
                 "✅ <b>تم العثور على عملية دفع مكتملة</b>\n\n"
                 "تمت معالجة الشحن أو أن الطلب بانتظار اعتماد الرصيد.",
@@ -2541,14 +2540,9 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
                 await callback.message.edit_reply_markup(reply_markup=None)
             except Exception:
                 pass
-            await callback.message.answer(
-                f"✔️ <b>تم إرسال طلب الإيداع والتحقق منه تلقائياً عبر {auto_provider}.</b>\n\n"
-                f"📍 رقم الطلب: <code>#{tx_id}</code>\n"
-                "تم قبول الإيداع وإضافة الرصيد إلى حسابك.",
-                reply_markup=get_user_menu_keyboard(callback.from_user.id),
-                parse_mode="HTML"
-            )
+            # The approval already sent the receipt. Keep its amount prompt after clearing proof entry.
             await state.clear()
+            await state.update_data(deposit_prompt=True)
             await safe_answer_callback(callback, "تم التحقق والقبول تلقائياً ✔️")
             return
 
@@ -3273,7 +3267,7 @@ async def process_admin_reply_to_user(message: Message, state: FSMContext):
 async def contact_us_callback(callback: CallbackQuery):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [premium_button(text="🗂️ رسالة للإدارة", callback_data="message_admin")],
-        [premium_button(text="☎️ فتح الدعم", url="https://t.me/jooooood")],
+        [premium_button(text="☎️ فتح الدعم", url=settings.SUPPORT_LINK)],
         [premium_button(text="↩️ رجوع", callback_data="back_to_main_menu")]
     ])
     await safe_edit_text(
@@ -3844,19 +3838,55 @@ async def deposit_game_acc_callback(callback: CallbackQuery, state: FSMContext):
     await safe_answer_callback(callback)
 
 
+async def _pending_deposit_amount(message: Message, state: FSMContext):
+    return bool((await state.get_data()).get('deposit_prompt'))
+
+
+@router.callback_query(F.data == "deposit_followup_cancel")
+async def cancel_followup(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(deposit_prompt=False)
+    await callback.message.edit_reply_markup(reply_markup=None)
+    await safe_answer_callback(callback, "تم إلغاء الشحن. رصيدك محفوظ في البوت.")
+
+
+@router.callback_query(F.data == "deposit_full_balance")
+async def full_balance_followup(callback: CallbackQuery, state: FSMContext):
+    if await state.get_state() not in (None, BotStates.entering_game_deposit_amount.state):
+        await safe_answer_callback(callback, "أنهِ العملية الحالية أولاً أو أرسل /cancel.", show_alert=True)
+        return
+    await safe_answer_callback(callback)
+    await _prepare_game_deposit(callback.message, state, callback.from_user.id, None)
+
+
+@router.message(StateFilter(None), F.chat.type == "private", F.text.regexp(r"^[\d,\s]+$"), _pending_deposit_amount)
 @router.message(BotStates.entering_game_deposit_amount)
 async def process_game_deposit_amount(message: Message, state: FSMContext):
     try:
-        amount_syp = int(message.text.strip().replace(',', ''))
+        amount_syp = int((message.text or '').strip().replace(',', ''))
         if amount_syp <= 0:
             raise ValueError
     except ValueError:
         await message.answer("⛔ <b>المبلغ غير صالح</b>\n\nأرسل مبلغاً رقمياً صحيحاً.", parse_mode="HTML")
         return
 
-    telegram_id = str(message.from_user.id)
-    user = await asyncio.to_thread(repo.get_user, telegram_id)
+    await _prepare_game_deposit(message, state, message.from_user.id, amount_syp)
 
+
+async def _prepare_game_deposit(message, state, user_id, amount_syp):
+    if not await _ensure_service_gate(message, user_id, 'game'):
+        return
+    telegram_id = str(user_id)
+    user = await asyncio.to_thread(repo.get_user, telegram_id)
+    if not user or not user.get('player_id'):
+        await message.answer("اربط حساب iChancy أولاً.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="إنشاء حساب iChancy", callback_data="create_ichancy_account", style="success")]
+        ]))
+        return
+    if amount_syp is None:
+        amount_syp = int(safe_balance(user))
+        if amount_syp <= 0:
+            await message.answer("لا يوجد رصيد متاح للشحن.")
+            return
     data = await state.get_data()
     game_min_deposit = int(data.get('game_min_deposit_syp') or (await asyncio.to_thread(repo.get_bot_settings)).get('game_min_deposit_syp') or 20000)
     if amount_syp > int(safe_balance(user)):
@@ -3880,6 +3910,7 @@ async def process_game_deposit_amount(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     await state.update_data(
+        deposit_prompt=False,
         game_deposit_syp=amount_syp,
         game_deposit_nsp=total_new,
         game_deposit_cash_nsp=amount_syp,
@@ -4201,12 +4232,10 @@ async def referral_menu_callback(callback: CallbackQuery):
     ref_link = f"https://t.me/{me.username}?start=ref_{telegram_id}"
 
     status_text = "🔹 مفعّل" if referrals_enabled else "🔻 متوقف حالياً"
-    if active < 3:
-        next_level = "تحتاج إلى 3 إحالات نشطة لبدء الربح"
-    elif active < 5:
-        next_level = "المستوى القادم: 5 إحالات نشطة = 1.5% من خسارة المحالين"
-    elif active < 10:
-        next_level = "المستوى القادم: 10 إحالات نشطة = 2% من خسارة المحالين"
+    if active < 5:
+        next_level = "المستوى القادم: 5 إحالات نشطة = 10%"
+    elif active < 15:
+        next_level = "المستوى القادم: 15 إحالة نشطة = 12%"
     else:
         next_level = "أنت في أعلى مستوى إحالات حالياً ✨"
 
@@ -4214,9 +4243,9 @@ async def referral_menu_callback(callback: CallbackQuery):
         "🤝 <b>نظام الإحالات</b>\n\n"
         "شارك رابطك مع أصدقائك واربح من صافي خسارتهم الأسبوعية في اللعبة كأنك شريك في البوت.\n\n"
         "🧿 <b>شرائح أرباح الإحالات القابلة للسحب:</b>\n"
-        "• 3 إحالات نشطة = 1% من خسارة المحالين\n"
-        "• 5 إحالات نشطة = 1.5% من خسارة المحالين\n"
-        "• 10 إحالات نشطة = 2% من خسارة المحالين\n\n"
+        "• من 0 إلى 4 إحالات نشطة = 7%\n"
+        "• من 5 إلى 14 إحالة نشطة = 10%\n"
+        "• 15 إحالة نشطة فأكثر = 12%\n\n"
         "✔️ <b>الإحالة النشطة:</b> من سجّل عبر رابطك وأكمل أول إيداع مقبول.\n"
         "🔆 الأرباح تُحسب أسبوعياً من خسارة المحالين في اللعبة، وتضاف إلى رصيد أرباح إحالات قابل للسحب.\n\n"
         f"🛠️ <b>حالة النظام:</b> {status_text}\n"
@@ -4290,14 +4319,14 @@ async def process_gift_amount(message: Message, state: FSMContext):
         await state.clear()
         return
     try:
-        amount = int(message.text.strip().replace(',', ''))
+        amount = int((message.text or '').strip().replace(',', ''))
         if amount <= 0:
             raise ValueError
     except ValueError:
         await message.answer("⚠️ <b>المبلغ غير صحيح</b>\n\nأدخل مبلغاً رقمياً صحيحاً.", parse_mode="HTML")
         return
-    if amount < 1000:
-        await message.answer("⛔ <b>المبلغ أقل من الحد الأدنى</b>\n\nالحد الأدنى لكود الهدية هو 1,000 SYP.", parse_mode="HTML")
+    if amount < 500:
+        await message.answer("⛔ الحد الأدنى لكود الهدية هو 500 ل.س.", parse_mode="HTML")
         return
 
     code = "JUDE-" + ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
@@ -4310,7 +4339,9 @@ async def process_gift_amount(message: Message, state: FSMContext):
     await message.answer(
         f"🎁 <b>كود الهدية جاهز</b>\n\n"
         f"• الكود: <code>{code}</code>\n"
-        f"• القيمة: <code>{amount:,} ل.س جديدة</code>\n\n"
+        f"• المبلغ المخصوم: <code>{amount:,} ل.س</code>\n"
+        f"• العمولة: <code>{amount // 10:,} ل.س</code>\n"
+        f"• قيمة الكود للمستلم: <code>{repo.gift_net_amount(amount):,} ل.س</code>\n\n"
         "شارك الكود مع الشخص اللي بدك تهديه. تم خصم المبلغ من رصيدك.",
         reply_markup=get_user_menu_keyboard(message.from_user.id),
         parse_mode="HTML"
@@ -4353,12 +4384,7 @@ async def process_gift_redeem(message: Message, state: FSMContext):
             sender_id = gift_data.get('sender_telegram_id', 'غير معروف')
             amount = int(gift_data.get('amount') or gift_data.get('reward_amount') or 0)
             normalized_code = str(code).strip().upper()
-            if normalized_code.startswith(('JUDE-PLAY-', 'MEGA-PLAY-')):
-                type_label = "رصيد البوت العادي القابل للسحب"
-            elif normalized_code.startswith(('JUDE-BONUS-', 'MEGA-BONUS-', 'CAESAR-BONUS-')) or gift_data.get('reward_type') == 'bonus':
-                type_label = "رصيد مكافآت اللعب غير القابل للسحب"
-            else:
-                type_label = "رصيد البوت النقدي"
+            type_label = "رصيد البوت المتاح للشحن والسحب"
             total_uses = int(
                 gift_data.get('code_max_redemptions')
                 or gift_data.get('max_redemptions')
