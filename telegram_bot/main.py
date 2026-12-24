@@ -660,7 +660,7 @@ async def database_backup_scheduler(bot: Bot):
                     now_after = datetime.now(timezone.utc)
                     # حتى عند فشل الإرسال لا نكرر العملية كل دقيقة؛ تتم المحاولة في الدورة التالية.
                     retry_or_next = now_after + (timedelta(days=interval_days) if success else timedelta(hours=1))
-                    await asyncio.to_thread(repo.update_bot_settings, backup_last_run_at=now_after, backup_next_run_at=retry_or_next)
+                    await asyncio.to_thread(repo.update_bot_settings, backup_last_run_at=now_after if success else None, backup_next_run_at=retry_or_next)
             await asyncio.sleep(60)
         except asyncio.CancelledError:
             logger.info("⛔ Database backup scheduler cancelled.")
