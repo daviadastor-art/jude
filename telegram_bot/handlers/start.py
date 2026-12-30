@@ -259,7 +259,10 @@ async def show_main_menu(message: Message, user_id, edit: bool = False, user_rec
     """تعرض بطاقة الحساب الحية والقائمة الرئيسية الكاملة."""
     if message.chat.type != "private" or str(message.chat.id) != str(user_id):
         return
-    user = await asyncio.to_thread(repo.get_user, str(user_id)) or {}
+    user = user_record or {}
+    fields = {"telegram_id", "player_id", "ichancy_username", "ichancy_password", "bot_balance", "game_balance"}
+    if not fields.issubset(user) or str(user.get("telegram_id")) != str(user_id):
+        user = await asyncio.to_thread(repo.get_user, str(user_id)) or {}
     if str(user.get('telegram_id')) != str(user_id):
         return
     def safe(field):
@@ -268,7 +271,7 @@ async def show_main_menu(message: Message, user_id, edit: bool = False, user_rec
     if user.get("player_id"):
         from ichancy_api.client import ichancy_api_client
         try:
-            live = await asyncio.wait_for(ichancy_api_client.get_player_balance(user["player_id"]), timeout=6)
+            live = await asyncio.wait_for(ichancy_api_client.get_player_balance(user["player_id"]), timeout=0.9)
             if live is None or isinstance(live,bool) or float(live)<0:
                 raise ValueError
             game = f"{float(live):,.2f} ل.س"

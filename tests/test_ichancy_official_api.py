@@ -248,6 +248,21 @@ class OfficialApiAuthenticationTests(unittest.TestCase):
 
         self.assertEqual([result["result"] for result in results], [1, 1])
 
+    def test_runtime_proxy_at_boot_and_on_existing_worker(self):
+        proxy = "socks5://proxy.test:1234"
+        with patch.object(IChancyClient, "_load_official_tokens_from_db"), \
+                patch.object(IChancyClient, "_get_runtime_agent_config", return_value={"proxy_url": proxy}):
+            client = IChancyClient()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(client._request_session).result()
+            self.assertEqual(first.proxies["https"], proxy)
+            client.apply_runtime_proxy("socks5://second.test:2345")
+            second = pool.submit(client._request_session).result()
+            self.assertIsNot(first, second)
+            self.assertEqual(second.proxies["https"], "socks5://second.test:2345")
+            client.apply_runtime_proxy("")
+            self.assertFalse(pool.submit(client._request_session).result().proxies)
+
     def test_worker_threads_get_separate_http_sessions(self):
         client = client_with_mock_session()
         client.session = requests.Session()

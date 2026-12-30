@@ -39,6 +39,11 @@ class IChancyClient:
         # sharing mutable cookie jars.
         self._session_local = threading.local()
         self._load_official_tokens_from_db()
+        # A persisted bearer token can skip sign-in for an entire deployment.
+        runtime = self._get_runtime_agent_config()
+        if runtime.get("proxy_url") is not None:
+            self.apply_runtime_proxy(runtime["proxy_url"])
+            logger.info("Loaded iChancy runtime transport (proxy enabled=%s)", bool(self.session.proxies))
 
     def _request_session(self):
         """Return a per-thread HTTP session with the configured transport."""
@@ -48,10 +53,14 @@ class IChancyClient:
             return self.session
 
         session = getattr(local, "session", None)
+        proxies = self.session.proxies
+        if session is not None and session.proxies != proxies:
+            session.close()
+            session = None
         if session is None:
             session = requests.Session()
             session.headers.update(self.session.headers)
-            session.proxies.update(self.session.proxies)
+            session.proxies.update(proxies)
             session.trust_env = self.session.trust_env
             local.session = session
         return session
@@ -218,16 +227,13 @@ class IChancyClient:
     def apply_runtime_proxy(self, proxy_url):
         """Replace proxy transport for current and future worker-local sessions."""
         proxy_url = (proxy_url or "").strip()
-        self.session.proxies.clear()
-        if proxy_url:
-            self.session.proxies.update({"http": proxy_url, "https": proxy_url})
-        local = getattr(self, "_session_local", None)
-        if local is not None:
-            local.session = None
+        # Publish one snapshot. Each worker retires its own previous transport.
+        self.session.proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else {}
 
     def _official_sign_in(self):
         runtime = self._get_runtime_agent_config()
-        self.apply_runtime_proxy(runtime.get("proxy_url") or "")
+        if runtime.get("proxy_url") is not None:
+            self.apply_runtime_proxy(runtime["proxy_url"])
         username = runtime.get("username") or getattr(settings, "AGENT_USERNAME", None)
         password = runtime.get("password") or getattr(settings, "AGENT_PASSWORD", None)
         self._official_last_auth_error = None
