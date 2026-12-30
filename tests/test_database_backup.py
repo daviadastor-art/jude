@@ -35,6 +35,27 @@ class DatabaseBackupTests(unittest.TestCase):
 
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_backup_group_change_and_clear(self):
+        from unittest.mock import AsyncMock
+        from telegram_bot import group_setup as groups
+        self.assertIn('/setbackup', groups.HELP)
+        bot = AsyncMock()
+        with patch.object(backup.settings, 'BACKUP_CHANNEL_ID', '-1000'), patch.object(
+            backup.settings, 'BACKUP_CHANNEL_ID_BOUND', False, create=True
+        ), patch.object(backup, 'create_database_backup') as create:
+            for chat, trigger in [('-1001','manual'),('-1002','scheduled')]:
+                groups.apply('setbackup', chat)
+                folder = Path(tempfile.mkdtemp(prefix="jude_backup_test_"))
+                archive = folder / 'test.sql.gz'
+                archive.write_bytes(b"test")
+                create.return_value = (str(archive), 4)
+                self.assertTrue(await backup.run_backup_and_send(bot, trigger=trigger))
+                self.assertEqual(bot.send_document.await_args.kwargs['chat_id'], chat)
+            groups.apply('setbackup', None)
+            self.assertFalse(await backup.run_backup_and_send(bot))
+            self.assertEqual(create.call_count, 2)
+            self.assertEqual(bot.send_document.await_count, 2)
+
     async def test_split_reassemble_and_ignore_progress_failure(self):
         from unittest.mock import AsyncMock
         folder = Path(tempfile.mkdtemp(prefix="jude_backup_test_"))
@@ -44,7 +65,7 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         sent = []
 
         async def send(chat_id, document, **options):
-            self.assertEqual(chat_id, backup.BACKUP_CHANNEL_ID)
+            self.assertEqual(chat_id, backup.settings.BACKUP_CHANNEL_ID)
             sent.append(Path(document.path).read_bytes())
 
         bot, progress = AsyncMock(), AsyncMock()

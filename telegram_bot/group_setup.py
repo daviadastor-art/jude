@@ -11,6 +11,7 @@ from integrations import oxapay
 
 router = Router()
 ROLES = {
+    'setbackup': ('BACKUP_CHANNEL_ID', 'النسخ الاحتياطية اليدوية والمجدولة'),
     'setwheel': ('WHEEL_GROUP_ID', 'شراء اللفات ونتائج العجلة'),
     'setichlog': ('GAME_LOG_GROUP_ID', 'سجل iChancy'),
     'setreports': ('REPORTS_GROUP_ID', 'التقارير والتعويضات'),
@@ -80,7 +81,10 @@ async def group_command(message: Message, command):
     async with _lock:
         if command.command in ROLES:
             await asyncio.to_thread(save,[command.command],chat,message.from_user.id)
-            reply = '✅ ربطنا المجموعة بإشعارات '+ROLES[command.command][1]
+            if command.command == 'setbackup':
+                reply = '✅ النسخ اليدوية والمجدولة رح توصل لهون. خَلّي المجموعة خاصة لأن الملفات فيها بيانات المستخدمين.'
+            else:
+                reply = '✅ ربطنا المجموعة بإشعارات '+ROLES[command.command][1]
         else:
             roles = [k for k,(attr,_) in ROLES.items() if str(getattr(settings,attr,None))==str(chat)]
             if not roles:

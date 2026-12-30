@@ -20,7 +20,6 @@ from psycopg2 import OperationalError, connect
 from config import settings
 
 logger = logging.getLogger(__name__)
-BACKUP_CHANNEL_ID = str(getattr(settings, "BACKUP_CHANNEL_ID", "-1004487457598"))
 BACKUP_LOCK = asyncio.Lock()
 
 
@@ -186,7 +185,7 @@ async def _progress(message, text):
             logger.warning("Backup progress unavailable (%s)", type(exc).__name__)
 
 
-async def _deliver(bot, path, size, trigger):
+async def _deliver(bot, path, size, trigger, destination):
     archive = Path(path)
     count = (size + PART_BYTES - 1) // PART_BYTES
     caption = (
@@ -205,7 +204,9 @@ async def _deliver(bot, path, size, trigger):
                 del data
                 label += (f"\n📎 الجزء {index} من {count}\n"
                           "احفظ كل الأجزاء بنفس المجلد وافتح الملف 001 باستخدام 7-Zip.")
-            await bot.send_document(chat_id=BACKUP_CHANNEL_ID, document=FSInputFile(part),
+            if not destination or settings.BACKUP_CHANNEL_ID != destination:
+                raise RuntimeError("Backup destination changed during delivery")
+            await bot.send_document(chat_id=destination, document=FSInputFile(part),
                                     caption=label, parse_mode="HTML", request_timeout=300)
             if count > 1:
                 part.unlink()
@@ -216,14 +217,18 @@ async def run_backup_and_send(bot: Bot, progress_message=None, trigger: str = "�
         await _progress(progress_message, "⏳ في نسخة احتياطية قيد التنفيذ، جرّب بعد شوي.")
         return False
     async with BACKUP_LOCK:
+        destination = settings.BACKUP_CHANNEL_ID
+        if not destination:
+            await _progress(progress_message, "حدّد مجموعة النسخ أولاً بأمر /setbackup داخل المجموعة.")
+            return False
         path = None
         stage = "database"
         try:
             await _progress(progress_message, progress_text(20, "قراءة الجداول وضغط البيانات"))
             path, size = await asyncio.to_thread(create_database_backup)
             stage = "telegram"
-            await _progress(progress_message, progress_text(85, "إرسال الملف إلى قناة النسخ"))
-            await _deliver(bot, path, size, trigger)
+            await _progress(progress_message, progress_text(85, "إرسال الملف إلى وجهة النسخ"))
+            await _deliver(bot, path, size, trigger, destination)
             await _progress(progress_message, progress_text(100, "اكتمل النسخ والإرسال بنجاح ✅"))
             return True
         except Exception as exc:
@@ -231,9 +236,9 @@ async def run_backup_and_send(bot: Bot, progress_message=None, trigger: str = "�
             logger.error("Backup failed at %s (%s, SQLSTATE %s)", stage, type(exc).__name__,
                          getattr(exc, "pgcode", None))
             if stage == "telegram":
-                reason = "تم إنشاء النسخة وتعذّر إرسالها. تحقّق من معرّف القناة وصلاحية البوت لنشر الملفات."
+                reason = "تم إنشاء النسخة وتعذّر إرسالها. تحقّق من وجهة النسخ وصلاحية البوت لنشر الملفات."
                 if isinstance(exc, (TimeoutError, TelegramNetworkError)):
-                    reason = "تم إنشاء النسخة وانقطع الاتصال بتيليغرام أثناء الإرسال. تحقق من القناة قبل إعادة المحاولة."
+                    reason = "تم إنشاء النسخة وانقطع الاتصال بتيليغرام أثناء الإرسال. تحقق من وجهة النسخ قبل إعادة المحاولة."
                 elif isinstance(exc, TelegramRetryAfter):
                     reason = f"تيليغرام طلب الانتظار {exc.retry_after} ثانية قبل إعادة الإرسال."
             elif isinstance(exc, OperationalError):

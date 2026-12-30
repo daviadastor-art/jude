@@ -3401,7 +3401,7 @@ async def adm_backup_menu_callback(callback: CallbackQuery, state: FSMContext):
     next_text = f"\n⏰ النسخة القادمة: <code>{next_run}</code>" if enabled and next_run else ""
     text = (
         "🗄️ <b>النسخ الاحتياطي لقاعدة البيانات</b>\n\n"
-        "يُنشأ ملف مضغوط يضم جميع الجداول والبيانات، ثم يُرسل إلى قناة النسخ الاحتياطي المحددة.\n\n"
+        "لتحديد وجهة النسخ، اكتب /setbackup داخل مجموعة خاصة بالإدارة.\nالنسخة تشمل جميع الجداول والبيانات.\n\n"
         f"📅 الجدولة الحالية: {status}{next_text}\n\n"
         "اختر العملية المطلوبة:"
     )
