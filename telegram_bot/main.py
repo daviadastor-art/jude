@@ -211,12 +211,10 @@ async def official_api_watchdog_task(bot: Bot):
                 if last_ichancy_auth_warning_sent != warning_bucket:
                     last_ichancy_auth_warning_sent = warning_bucket
                     admin_ids = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
-                    warn_text = (
-                        "🚧 <b>تنبيه: تعذّر الاتصال بـ iChancy</b>\n\n"
-                        "ما قدرنا نحدّث جلسة الاتصال تلقائياً.\n"
-                        "• راجع إعدادات حساب الوكيل وصلاحياته.\n"
-                        "• تحقّق من إعدادات الاتصال من لوحة الإدارة."
-                    )
+                    alerts = getattr(settings, 'ALERTS_GROUP_ID', None)
+                    if alerts and alerts not in admin_ids:
+                        admin_ids.append(alerts)
+                    warn_text = "⚠️ تعذّر الاتصال بـ iChancy. افحص البروكسي وجلسة الوكيل."
                     for admin_id in admin_ids:
                         try:
                             await bot.send_message(chat_id=admin_id, text=warn_text, parse_mode="HTML")
@@ -526,6 +524,9 @@ async def generate_daily_report(bot: Bot, report_date=None):
         if current_chunk:
             chunks.append(current_chunk)
 
+        reports = getattr(settings, 'REPORTS_GROUP_ID', None)
+        if reports and reports not in admin_ids:
+            admin_ids.append(reports)
         for admin_id in admin_ids:
             for chunk_index, chunk in enumerate(chunks, start=1):
                 try:
@@ -535,7 +536,8 @@ async def generate_daily_report(bot: Bot, report_date=None):
                     logger.warning("Failed to send daily report to admin %s: %s", admin_id, exc)
 
         game_report = format_game_daily_report(game_stats, report_date.isoformat())
-        await send_game_log_message(bot, game_report)
+        if not reports:
+            await send_game_log_message(bot, game_report, destination="REPORTS_GROUP_ID")
 
     except Exception as e:
         logger.error("⛔ Daily report generation error: %s", e, exc_info=True)
@@ -597,7 +599,7 @@ async def check_agent_balance_and_alert(bot: Bot):
         )
 
         # تنبيه السيولة يُرسل إلى مجموعة العمليات فقط، ولا يُرسل للمشرفين على الخاص.
-        log_channel_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
+        log_channel_id = getattr(settings, "ALERTS_GROUP_ID", getattr(settings, "GAME_LOG_GROUP_ID", None))
         if log_channel_id:
             try:
                 await bot.send_message(chat_id=log_channel_id, text=alert_text, parse_mode="HTML")
@@ -797,7 +799,7 @@ async def _notify_admins_leaderboard(bot: Bot, text):
         return
     admin_ids = [item.strip() for item in str(getattr(settings, "ADMIN_IDS", settings.ADMIN_ID)).split(",") if item.strip()]
     targets = list(admin_ids)
-    log_channel_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
+    log_channel_id = getattr(settings, "REPORTS_GROUP_ID", getattr(settings, "GAME_LOG_GROUP_ID", None))
     if log_channel_id:
         targets.append(str(log_channel_id))
     for target in targets:
@@ -980,7 +982,7 @@ async def check_agent_balance_periodic(bot: Bot):
 async def notify_agent_balance_increase(bot: Bot, old_balance: int, new_balance: int, added_amount: int):
     """إرسال إشعار عند زيادة رصيد الكاشيرة."""
     try:
-        log_channel_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
+        log_channel_id = getattr(settings, "ALERTS_GROUP_ID", getattr(settings, "GAME_LOG_GROUP_ID", None))
 
         notification_text = (
             "🪙 <b>تحديث رصيد الكاشيرة</b>\n\n"
@@ -1055,6 +1057,9 @@ async def on_startup(dispatcher: Dispatcher, bot: Bot):
         dispatcher.update.outer_middleware(SlowUpdateMiddleware())
         dispatcher.message.outer_middleware(TermsCheckMiddleware())
         dispatcher.callback_query.outer_middleware(TermsCheckMiddleware())
+        from telegram_bot import group_setup
+        await asyncio.to_thread(group_setup.load)
+        dispatcher.include_router(group_setup.router)
         dispatcher.include_router(start.router)
         dispatcher.include_router(onboarding.router)
         dispatcher.include_router(menu.router)

@@ -1294,12 +1294,12 @@ function renderFeatures(d){
       </div>
       <div class="card">
         <div class="card-title">🎁 الجوائز والاحتمالات الفعلية للعجلة</div>
-        <div class="warn-box">عدّل قيمة كل جائزة ووزن ظهورها. النسبة الفعلية تُحسب تلقائياً من مجموع أوزان الجوائز المفعّلة، لذلك لا يلزم أن يكون مجموع الأوزان 100. أدخل 0 لإيقاف ظهور جائزة دون حذفها.</div>
+        <div class="warn-box"><b id="wheelTotal">${wheelSummary(totalActiveWheelWeight)}</b> • الجائزة بنسبة 0% بتضل ظاهرة من دون ربح.</div>
         <div style="display:grid;gap:10px;margin-top:10px">
           ${wheelPrizes.map(p=>`<div style="background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;grid-template-columns:1fr 110px;gap:8px;align-items:end">
             <div class="field" style="margin:0"><label>${escapeHtml(p.config_key||p.prize_type)} — ${escapeHtml(p.prize_type)}</label><input id="wp_${p.id}_label" value="${escapeHtml(p.label||'')}" maxlength="180"></div>
-            <div class="field" style="margin:0"><label>وزن الظهور</label><input id="wp_${p.id}_weight" type="number" min="0" max="100" step="0.1" value="${Number(p.weight||0)}" oninput="updateWheelOddsPreview()"><div class="hint" id="wp_${p.id}_actual">الاحتمال الفعلي: ${p.is_active&&totalActiveWheelWeight>0?(Number(p.weight||0)/totalActiveWheelWeight*100).toFixed(2):'0.00'}%</div></div>
-            <div class="field" style="margin:0"><label>قيمة / نسبة الجائزة</label><input id="wp_${p.id}_value" type="number" min="0" step="0.1" value="${Number(p.prize_value||0)}"></div>
+            <div class="field" style="margin:0"><label>نسبة الفوز %</label><input id="wp_${p.id}_weight" type="number" min="0" max="100" step="0.0001" value="${Number(p.weight||0)}" oninput="updateWheelOddsPreview()"><div class="hint" id="wp_${p.id}_actual">الاحتمال الفعلي: ${p.is_active&&totalActiveWheelWeight>0?(Number(p.weight||0)/totalActiveWheelWeight*100).toFixed(2):'0.00'}%</div></div>
+            <div class="field" style="margin:0" ${['item','nothing'].includes(p.prize_type)?'hidden':''}><label>قيمة الجائزة</label><input id="wp_${p.id}_value" type="number" min="0" step="0.1" value="${Number(p.prize_value||0)}"></div>
             <label style="font-size:12px"><input id="wp_${p.id}_active" type="checkbox" ${p.is_active?'checked':''} onchange="updateWheelOddsPreview()"> مفعّلة</label>
             <div style="grid-column:1/-1;display:flex;gap:8px;align-items:center">
               <button class="btn gold" style="flex:1" onclick="saveWheelPrize(${p.id})">حفظ الجائزة</button>
@@ -1426,11 +1426,16 @@ async function saveVIP(){
 async function toggleCashback(en){try{await apiPost(FEATURES_API,{action:"update_cashback",cashback_enabled:en});setNotice("✔️ تم التحديث");loadFeatures();}catch(e){setNotice("⛔ "+e.message,"error")}}
 async function saveCashback(){const pct=parseFloat(document.getElementById("cb_pct").value)||0;const minLoss=parseInt(document.getElementById("cb_min").value)||0;try{await apiPost(FEATURES_API,{action:"update_cashback",cashback_pct:pct,cashback_min_loss:minLoss});setNotice("✔️ تم حفظ إعدادات الكاش باك");loadFeatures();}catch(e){setNotice("⛔ "+e.message,"error")}}
 function escapeHtml(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function wheelSummary(total){
+  const n=Number(total.toFixed(4));
+  return 'المجموع '+n+'% • '+(n===100?'اكتمل':(n>100?'زائد ':'باقي ')+Number(Math.abs(100-n).toFixed(4))+'%');
+}
 function updateWheelOddsPreview(){
   const entries=[...document.querySelectorAll('[id^="wp_"][id$="_weight"]')].map(input=>{
     const match=input.id.match(/^wp_(\d+)_weight$/);return match?{id:match[1],weight:Math.max(0,Number(input.value)||0),active:!!document.getElementById(`wp_${match[1]}_active`)?.checked}:null;
   }).filter(Boolean);
   const total=entries.reduce((sum,item)=>sum+(item.active?item.weight:0),0);
+  document.getElementById('wheelTotal').textContent=wheelSummary(total);
   entries.forEach(item=>{const target=document.getElementById(`wp_${item.id}_actual`);if(target)target.textContent=`الاحتمال الفعلي: ${item.active&&total>0?(item.weight/total*100).toFixed(2):'0.00'}%`});
 }
 async function saveWheelPrize(id){

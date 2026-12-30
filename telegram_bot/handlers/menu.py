@@ -879,26 +879,19 @@ async def deposit_to_player_game(
             ichancy_api_client.get_admin_balance
         )
         balance_details = (
-            _balance_transition("🎮 رصيد حساب اللاعب في iChancy", player_balance_before, player_balance_after)
-            + _balance_transition("🏦 رصيد الكاشير (الوكيل)", agent_balance_before, agent_balance_after)
+            _balance_transition("🎮 اللاعب", player_balance_before, player_balance_after)
+            + _balance_transition("🏦 الوكيل", agent_balance_before, agent_balance_after)
         )
+        extras = ' • '.join(f"{name} {value:,}" for name, value in (
+            ('بونص',bonus_amount),('أكواد',promo_amount),('تعويض',cashback_amount),('حضور',checkin_amount)
+        ) if value)
+        breakdown = f"\nنقدي {cash_amount:,} • {extras}" if extras else ''
         log_text = (
-            f"📒 <b>سجل iChancy — 💳 شحن حساب iChancy</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 {html.escape(str(username))} • آيدي <code>{user_id}</code>\n"
-            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • اللاعب <code>{player_id}</code>\n━━━━━━━━━━━━━━\n"
-            f"🪙 الشحن النقدي: {cash_amount:,} ل.س جديدة\n"
-            f"🧧 بونص اللعب المرفق: {bonus_amount:,} ل.س جديدة\n"
-            f"🎟️ رصيد الأكواد المستخدم: {promo_amount:,} ل.س جديدة\n"
-            f"💎 التعويض: {cashback_amount:,} • الحضور: {checkin_amount:,} ل.س\n"
-            f"💹 الإجمالي المحوّل: {api_total_to_game:,} ل.س جديدة\n"
-            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت بنجاح\n━━━━━━━━━━━━━━"
-            f"{balance_details}\n"
-            f"\n👛 رصيد المستخدم في البوت بعد الشحن: {int(confirmation.get('bot_balance') or 0):,} ل.س جديدة\n"
+            f"✅ <b>شحن iChancy • {api_total_to_game:,} ل.س</b> #{tx_id}\n"
+            f"👤 {html.escape(str(username))} • <code>{user_id}</code>\n"
+            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • <code>{player_id}</code>"
+            f"{breakdown}{balance_details}\n👛 البوت {int(confirmation.get('bot_balance') or 0):,} ل.س"
             f"{await last_deposit(user_id)}"
-            "ℹ️ أرصدة المنصة تُقرأ قبل العملية وبعدها وقد تتأثر بحركة متزامنة لمستخدمين آخرين.\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⏰ الوقت: {repo.get_syria_now().strftime('%Y-%m-%d %H:%M:%S')}"
         )
         await send_game_log_message(bot, log_text,uid=user_id)
         return {
@@ -1061,24 +1054,16 @@ async def withdraw_from_player_game(
             )
             agent_balance_after = await _read_live_ichancy_balance(ichancy_api_client.get_admin_balance)
             balance_details = (
-                _balance_transition("🎮 رصيد حساب اللاعب في iChancy", player_balance_before, player_balance_after)
-                + _balance_transition("🏦 رصيد الكاشير (الوكيل)", agent_balance_before, agent_balance_after)
+                _balance_transition("🎮 اللاعب", player_balance_before, player_balance_after)
+                + _balance_transition("🏦 الوكيل", agent_balance_before, agent_balance_after)
             )
         else:
             balance_details = "\nℹ️ تمت تسوية الرصيد ضمن عملية سحب جماعي مؤكدة من iChancy."
         log_text = (
-            f"📒 <b>سجل iChancy — 💸 سحب من حساب iChancy</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"👤 {html.escape(str(username))} • آيدي <code>{user_id}</code>\n"
-            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • اللاعب <code>{player_id}</code>\n━━━━━━━━━━━━━━\n"
-            f"💹 المسحوب من اللعبة: {int(amount_nsp):,} ل.س جديدة\n"
-            f"🔷 المبلغ الكامل المضاف لرصيد البوت: {cash_credited:,} ل.س جديدة\n"
-            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت بنجاح\n━━━━━━━━━━━━━━"
-            f"{balance_details}\n"
-            f"\n👛 رصيد المستخدم في البوت: {int(settlement.get('old_balance') or 0):,} ← {int(settlement.get('new_balance') or 0):,} ل.س جديدة\n"
-            "ℹ️ أرصدة المنصة تُقرأ قبل العملية وبعدها وقد تتأثر بحركة متزامنة لمستخدمين آخرين.\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⏰ الوقت: {repo.get_syria_now().strftime('%Y-%m-%d %H:%M:%S')}"
+            f"✅ <b>سحب iChancy • {int(amount_nsp):,} ل.س</b> #{tx_id}\n"
+            f"👤 {html.escape(str(username))} • <code>{user_id}</code>\n"
+            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • <code>{player_id}</code>"
+            f"{balance_details}\n👛 البوت {int(settlement.get('old_balance') or 0):,} ← {int(settlement.get('new_balance') or 0):,} ل.س (+{cash_credited:,})"
         )
         await send_game_log_message(bot, log_text,uid=user_id)
         return {'success': True, **settlement}
@@ -1114,7 +1099,7 @@ def get_syriatel_auto_config():
     mode = str(bs.get('syriatel_auto_mode') or getattr(settings, 'SYRIATEL_AUTO_MODE', 'off') or 'off').strip()
     if mode not in ('off', 'verify_only', 'auto_approve'):
         mode = 'off'
-    channel_id = str(getattr(settings, 'SYRIATEL_REVIEW_GROUP_ID', '') or bs.get('syriatel_auto_channel_id') or '').strip()
+    channel_id = str(getattr(settings, 'SYRIATEL_REVIEW_GROUP_ID', '') or (None if getattr(settings,'SYRIATEL_REVIEW_GROUP_ID_BOUND',False) else bs.get('syriatel_auto_channel_id')) or '').strip()
     return mode, channel_id
 
 
@@ -1127,7 +1112,7 @@ def get_shamcash_auto_config():
     mode = str(bs.get('shamcash_auto_mode') or getattr(settings, 'SHAM_CASH_AUTO_MODE', 'off') or 'off').strip()
     if mode not in ('off', 'verify_only', 'auto_approve'):
         mode = 'off'
-    channel_id = str(getattr(settings, 'SHAM_CASH_REVIEW_GROUP_ID', '') or bs.get('shamcash_auto_channel_id') or '').strip()
+    channel_id = str(getattr(settings, 'SHAM_CASH_REVIEW_GROUP_ID', '') or (None if getattr(settings,'SHAM_CASH_REVIEW_GROUP_ID_BOUND',False) else bs.get('shamcash_auto_channel_id')) or '').strip()
     return mode, channel_id
 
 
@@ -1524,16 +1509,10 @@ async def process_ichancy_password(message: Message, state: FSMContext):
             await message.answer(success_text, reply_markup=keyboard, parse_mode="HTML")
             await send_game_log_message(
                 message.bot,
-                "📒 <b>سجل iChancy — 🆕 حساب جديد</b>\n\n"
-                f"🧑‍💼 تيليغرام: @{html.escape(message.from_user.username or message.from_user.first_name)}\n"
-                f"🔖 Telegram ID: <code>{telegram_id}</code>\n"
-                f"🧭 iChancy Username: <code>{html.escape(str(username))}</code>\n"
-                f"📨 Email: <code>{html.escape(str(email))}</code>\n"
-                f"🕹️ Player ID: <code>{player_id}</code>\n"
-                f"🔷 رصيد البوت: <code>{int(stored_user.get('bot_balance') or 0):,} ل.س جديدة</code>\n"
-                f"🧿 رصيد اللعبة: <code>{int(stored_user.get('game_balance') or 0):,} ل.س جديدة</code>\n"
-                f"🏦 رصيد الكاشير (الوكيل): {await cashier_text()}\n"
-                f"🕒 {repo.get_syria_now():%Y-%m-%d %H:%M}",uid=telegram_id
+                "🆕 <b>حساب iChancy</b>\n"
+                f"👤 {html.escape(message.from_user.username or message.from_user.first_name)} • <code>{telegram_id}</code>\n"
+                f"🎮 <code>{html.escape(str(username))}</code> • <code>{player_id}</code>\n"
+                f"🏦 الوكيل {await cashier_text()}\n🕒 {repo.get_syria_now():%Y-%m-%d %H:%M}", uid=telegram_id
             )
         else:
             await message.answer(
@@ -3092,7 +3071,8 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
         [premium_button(text=copy_wd_label, callback_data=copy_wd_data)]
     ])
 
-    target_chat = settings.WITHDRAWAL_GROUP_ID if settings.WITHDRAWAL_GROUP_ID else None
+    from telegram_bot.group_setup import withdrawal_group
+    target_chat = withdrawal_group(gateway)
     try:
         if target_chat:
             await callback.bot.send_message(chat_id=target_chat, text=admin_text, reply_markup=admin_keyboard, parse_mode="HTML")

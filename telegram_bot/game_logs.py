@@ -30,9 +30,9 @@ def _format_live_amount(value):
         return "غير متاح"
 
 
-async def send_game_log_message(bot, text, parse_mode="HTML", uid=None):
+async def send_game_log_message(bot, text, parse_mode="HTML", uid=None, destination="GAME_LOG_GROUP_ID"):
     """Send a game-operation event only to the configured game log group."""
-    chat_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
+    chat_id = getattr(settings, destination, getattr(settings, "GAME_LOG_GROUP_ID", None))
     if not chat_id:
         return False
     try:
@@ -70,25 +70,26 @@ def format_game_daily_report(stats, report_date):
     )
 
 
-async def wheel_event(bot,uid,result):
+async def wheel_event(bot, uid, result):
     try:
         from database import repository as repo
-        user=await asyncio.to_thread(repo.get_user, str(uid)) or {}
-        name=html.escape(str(user.get('telegram_username') or '—'))
+        user = await asyncio.to_thread(repo.get_user, str(uid)) or {}
+        name = html.escape(str(user.get('telegram_username') or '—'))
         if 'price' in result:
-            heading='شراء لفّة'
-            detail=f"💵 السعر: {result['price']:,} ل.س\n👛 الرصيد بعد الشراء: {result['new_balance']:,} ل.س"
+            title = f"🎡 شراء لفّة • {result['price']:,} ل.س"
+            detail = f"👛 الرصيد {result['new_balance']:,} ل.س"
         else:
-            heading='نتيجة اللفّة'
-            detail=(f"🎁 {html.escape(str(result['label']))} • رقم {result['spin_id']}\n"
-                    f"🎟 {'مجانية' if result['source']=='free' else 'مدفوعة'}")
+            title = f"🎡 لفّة #{result['spin_id']} • {'مجانية' if result['source']=='free' else 'مدفوعة'}"
+            detail = "🎁 "+html.escape(str(result['label']))
             if result.get('prize_type')=='item':
-                detail+='\n📦 جائزة عينية بانتظار تسليم الإدارة'
-            elif result.get('reward_amount'):
-                detail+=f"\n💵 قيمة الجائزة: {result['reward_amount']:,} ل.س"
-        await send_game_log_message(bot,f"🎡 <b>JudeSpin — {heading}</b>\n👤 {name} • <code>{uid}</code>\n{detail}\nاللفّات المتبقية: {result['current_spins']}")
+                detail += ' • بانتظار التسليم'
+            elif result.get('reward_amount') and result.get('prize_type')!='cash':
+                detail += f" • {result['reward_amount']:,} ل.س"
+        text = f"<b>{title}</b>\n👤 {name} • <code>{uid}</code>\n{detail}\n🎟 باقي {result['current_spins']}"
+        return await send_game_log_message(bot, text, destination="WHEEL_GROUP_ID")
     except Exception:
         logger.warning("Wheel notification unavailable")
+        return False
 
 
 async def last_deposit(uid):

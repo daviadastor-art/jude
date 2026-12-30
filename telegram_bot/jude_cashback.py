@@ -16,7 +16,7 @@ LABELS = {'enabled':'التعويض','daily':'اليومي','weekly':'الأسب
 
 
 async def report(bot, body):
-    for target in dict.fromkeys([getattr(settings,'GAME_LOG_GROUP_ID',None),settings.ADMIN_ID]):
+    for target in dict.fromkeys([getattr(settings,'REPORTS_GROUP_ID',getattr(settings,'GAME_LOG_GROUP_ID',None)),settings.ADMIN_ID]):
         if target:
             try:
                 await bot.send_message(target,body,parse_mode='HTML')
