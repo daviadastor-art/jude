@@ -71,23 +71,28 @@ async def close(bot):
             break
         await asyncio.gather(*(read(r) for r in rows[i:i+3]))
         await asyncio.sleep(1.5)
-    await asyncio.to_thread(db.calculate,day,prefs)
+    await asyncio.to_thread(db.calculate,day,prefs,incremental=True)
     if prefs['auto'] and prefs['daily']:
         await asyncio.to_thread(db.pay,'daily',day)
     text=await asyncio.to_thread(db.finish,day,prefs)
-    mail_ready.set()
+    if rows or text:
+        mail_ready.set()
     if text:
         await report(bot,text)
 
 
 async def schedule(bot):
+    warned_day = None
     while True:
         try:
             await close(bot)
             next_end=await asyncio.to_thread(db.next_run)
         except Exception:
             log.exception("Cashback settlement failed")
-            await report(bot,'⚠️ تعذّر إكمال دورة التعويض. ستُعاد المحاولة تلقائياً.')
+            day = (datetime.now(db.TZ)-timedelta(hours=23)).date()
+            if day != warned_day:
+                warned_day = day
+                await report(bot,'⚠️ تعذّر إكمال دورة التعويض. ستُعاد المحاولة تلقائياً.')
             await asyncio.sleep(60)
             continue
         await asyncio.sleep(max(0,(next_end-datetime.now(db.TZ)).total_seconds()))

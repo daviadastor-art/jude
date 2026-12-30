@@ -103,6 +103,47 @@ class RewardsTests(unittest.TestCase):
         self.assertEqual(cb.recalculate('daily'),(0,0))
         self.assertEqual(repo.get_cashback_stats()['total_paid'],200)
 
+    def test_retry_only_missing_and_notify_once(self):
+        day = date(2026,12,30)
+        end = cb.cutoff(day)
+        with cb.tx() as c:
+            c.execute("""INSERT INTO users(telegram_id,player_id,game_balance)
+                         SELECT i::text,(i+1000)::text,1000 FROM generate_series(1,74) i""")
+        _, prefs, rows = cb.claim(end)
+        self.assertEqual(len(rows),74)
+        with cb.tx() as c:
+            c.execute("""UPDATE jude_cb_reads SET balance=0,taken=%s
+                         WHERE day=%s AND uid::int<=61""",(end,day))
+            c.execute("""INSERT INTO jude_cb_reads(day,uid,player,balance,taken)
+                         SELECT %s,uid,player,1000,%s FROM jude_cb_reads WHERE day=%s""",
+                      (day-timedelta(days=1),end-timedelta(days=1),day))
+        self.assertEqual(cb.calculate(day,prefs,incremental=True),(61,3050))
+        self.assertEqual(cb.pay('daily',day),(61,3050))
+        self.assertIn('13',cb.finish(day,prefs,end))
+        cb.DB.create_tables()
+        later=end+timedelta(minutes=5)
+        _,_,retry=cb.claim(later)
+        self.assertEqual({r['uid'] for r in retry},{str(i) for i in range(62,75)})
+        with patch.object(cb,'breakdown',side_effect=AssertionError('reprocessed')):
+            self.assertEqual(cb.calculate(day,prefs,incremental=True),(0,0))
+        self.assertIsNone(cb.finish(day,prefs,later))
+        later+=timedelta(minutes=5)
+        _,_,retry=cb.claim(later)
+        cb.save_read(day,'62','1062',Decimal(0),later)
+        self.assertEqual(cb.calculate(day,prefs,incremental=True),(1,50))
+        self.assertIsNone(cb.finish(day,prefs,later))
+        later+=timedelta(minutes=5)
+        _,_,retry=cb.claim(later)
+        self.assertEqual(len(retry),12)
+        for r in retry:
+            cb.save_read(day,r['uid'],r['player'],Decimal(0),later)
+        self.assertEqual(cb.calculate(day,prefs,incremental=True),(12,600))
+        self.assertEqual(cb.pay('daily',day),(13,650))
+        self.assertEqual(cb.pay('daily',day),(0,0))
+        self.assertIn('74 من 74',cb.finish(day,prefs,later))
+        self.assertIsNone(cb.finish(day,prefs,later))
+        self.assertIsNone(cb.claim(later+timedelta(minutes=5)))
+
     def test_incomplete_resume_and_manual(self):
         day=date(2026,12,28)
         end=cb.cutoff(day)

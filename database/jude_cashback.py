@@ -21,6 +21,9 @@ cashback_schema = [
     """CREATE TABLE IF NOT EXISTS jude_cb_reads (
         day date NOT NULL, uid text NOT NULL, player text NOT NULL,
         balance numeric, taken timestamptz, PRIMARY KEY(day,uid))""",
+    # Existing partial runs already emitted the old five-minute report.
+    "ALTER TABLE jude_cb_runs ADD COLUMN IF NOT EXISTS retry_notified boolean NOT NULL DEFAULT true",
+    "ALTER TABLE jude_cb_reads ADD COLUMN IF NOT EXISTS calculated boolean NOT NULL DEFAULT false",
     """CREATE TABLE IF NOT EXISTS jude_cb_awards (
         day date NOT NULL, uid text NOT NULL, program text NOT NULL, loss bigint NOT NULL,
         amount bigint NOT NULL, paid timestamptz, PRIMARY KEY(day,uid,program))""",
@@ -76,7 +79,7 @@ def claim(now):
         prefs = DEFAULT | row['prefs']
         if not prefs['enabled'] or row['installed'] > end:
             return
-        c.execute("""INSERT INTO jude_cb_runs(day,prefs,retry) VALUES (%s,%s,%s)
+        c.execute("""INSERT INTO jude_cb_runs(day,prefs,retry,retry_notified) VALUES (%s,%s,%s,false)
                      ON CONFLICT DO NOTHING RETURNING day""", (day,Json(prefs),now))
         if c.fetchone():
             c.execute("""INSERT INTO jude_cb_reads(day,uid,player)
@@ -149,11 +152,15 @@ def reward(loss, prefs, program):
     return amount if amount>=prefs[prefix+'min'] else 0
 
 
-def calculate(day, prefs,only=None):
+def calculate(day, prefs, only=None, *, incremental=False):
+    """Automatic retries process new reads. Manual recalculation still scans the period."""
+    if incremental and only:
+        raise ValueError("Incremental calculation must cover all programs")
     count=total=0
     with tx() as c:
         c.execute("SELECT pg_advisory_xact_lock(514273)")
-        c.execute("SELECT uid FROM jude_cb_reads WHERE day=%s AND balance IS NOT NULL",(day,))
+        c.execute("""SELECT uid FROM jude_cb_reads WHERE day=%s AND balance IS NOT NULL
+                     AND (NOT %s OR NOT calculated)""", (day,incremental))
         users = c.fetchall()
         for program, days in [('daily',1),('weekly',7)]:
             if (only and only!=program) or not prefs[program] or (days==7 and day.weekday()!=prefs['day']):
@@ -178,6 +185,10 @@ def calculate(day, prefs,only=None):
                 if c.rowcount:
                     count+=1
                     total+=amount
+        if incremental and users:
+            # Mark exactly this batch in the awards transaction, even for zero losses.
+            c.execute("""UPDATE jude_cb_reads SET calculated=true
+                         WHERE day=%s AND uid=ANY(%s)""",(day,[r['uid'] for r in users]))
     return count,total
 
 
@@ -212,10 +223,19 @@ def finish(day,prefs,now=None):
     now=now or datetime.now(TZ)
     with tx() as c:
         c.execute("SELECT * FROM jude_cb_runs WHERE day=%s FOR UPDATE",(day,))
-        if c.fetchone()['finished']:
+        run = c.fetchone()
+        if run['finished']:
             return
         c.execute("SELECT count(*) n,count(balance) ok,sum(balance) bal FROM jude_cb_reads WHERE day=%s",(day,))
         stats=c.fetchone()
+        missing = stats['n'] - stats['ok']
+        if missing:
+            c.execute("""UPDATE jude_cb_runs SET retry=%s,retry_notified=true WHERE day=%s""",
+                      (now+timedelta(minutes=5),day))
+            if run['retry_notified']:
+                return
+            return (f"💎 تعويض {day} • قرأنا {stats['ok']} من {stats['n']}.\n"
+                    f"رح نعيد قراءة {missing} حساب فقط كل 5 دقائق.")
         c.execute("""SELECT program,count(*) n,sum(amount) amount,count(paid) paid FROM jude_cb_awards
                      WHERE day=%s GROUP BY program""",(day,))
         awards=c.fetchall()
@@ -224,17 +244,13 @@ def finish(day,prefs,now=None):
         for r in awards:
             name='اليومي' if r['program']=='daily' else 'الأسبوعي'
             report.append(f"{name}: {r['n']} مستحق • {r['amount']:,} ل.س • تم الدفع لـ {r['paid']}")
-        if stats['ok']<stats['n']:
-            c.execute("UPDATE jude_cb_runs SET retry=%s WHERE day=%s",(now+timedelta(minutes=5),day))
-            report.append("⏳ تُعاد القراءات الناقصة بعد 5 دقائق.")
-        else:
-            c.execute("UPDATE jude_cb_runs SET finished=true WHERE day=%s",(day,))
-            if prefs['auto'] and prefs['daily']:
-                body=(f"💎 اكتمل حساب التعويض اليومي لدورة {day} الساعة 11 مساءً بتوقيت دمشق.\n"
-                      "أُضيفت المبالغ المستحقة إلى رصيد البوت. راجع التفاصيل من زر التعويض.")
-                c.execute("""INSERT INTO jude_cb_mail(day,uid,kind,body)
-                           SELECT %s,telegram_id,'all',%s FROM users WHERE NOT coalesce(is_banned,false)
-                           AND telegram_id ~ '^[0-9]+$' ON CONFLICT DO NOTHING""",(day,body))
+        c.execute("UPDATE jude_cb_runs SET finished=true WHERE day=%s",(day,))
+        if prefs['auto'] and prefs['daily']:
+            body=(f"💎 اكتمل حساب التعويض اليومي لدورة {day} الساعة 11 مساءً بتوقيت دمشق.\n"
+                  "أُضيفت المبالغ المستحقة إلى رصيد البوت. راجع التفاصيل من زر التعويض.")
+            c.execute("""INSERT INTO jude_cb_mail(day,uid,kind,body)
+                       SELECT %s,telegram_id,'all',%s FROM users WHERE NOT coalesce(is_banned,false)
+                       AND telegram_id ~ '^[0-9]+$' ON CONFLICT DO NOTHING""",(day,body))
         return '\n'.join(report)
 
 
