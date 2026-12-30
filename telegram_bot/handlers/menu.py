@@ -767,6 +767,22 @@ async def deposit_to_player_game(
         player_balance_before = await _read_live_ichancy_balance(
             ichancy_api_client.get_player_balance, player_id
         )
+        if player_balance_before is None:
+            try:
+                linked = await asyncio.wait_for(
+                    ichancy_api_client.check_player_link(user.get('ichancy_username'), player_id),
+                    timeout=10,
+                )
+            except Exception:
+                linked = None
+            if linked is not True:
+                reason = "player_not_linked" if linked is False else "link_unverified"
+                logger.warning("Skipped deposit before reservation: %s", reason)
+                if linked is False:
+                    await send_game_log_message(
+                        bot, f"⚠️ حساب اللاعب <code>{html.escape(str(player_id))}</code> غير مطابق لسجل الوكيل. "
+                             f"المستخدم <code>{user_id}</code> • لم يُخصم شيء.", uid=user_id)
+                return {'success': False, 'reason': reason}
         agent_balance_before = await _read_live_ichancy_balance(
             ichancy_api_client.get_admin_balance
         )
@@ -4033,6 +4049,13 @@ async def confirm_game_deposit_callback(callback: CallbackQuery, state: FSMConte
         )
         await safe_answer_callback(callback, "تم الشحن بنجاح!")
     else:
+        if isinstance(result, dict) and result.get('reason') in ('player_not_linked','link_unverified'):
+            text = ("حسابك ما ظهر بنفس الاسم والآيدي عند الوكيل الحالي. تواصل مع الدعم لمراجعة الربط."
+                    if result['reason']=='player_not_linked' else "تعذّر التحقق من ربط حسابك حالياً. جرّب بعد شوي.")
+            await safe_edit_text(callback.message, "⚠️ "+text+"\nما خصمنا شي من رصيدك.",
+                                 reply_markup=get_user_menu_keyboard(callback.from_user.id), parse_mode="HTML")
+            await safe_answer_callback(callback, "ما تم الشحن.")
+            return
         if isinstance(result, dict) and result.get('uncertain'):
             await safe_edit_text(
                 callback.message,

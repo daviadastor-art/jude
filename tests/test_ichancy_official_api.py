@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 import time
@@ -204,6 +205,32 @@ class OfficialApiAuthenticationTests(unittest.TestCase):
             payload["filter"]["currency"],
             {"action": "=", "valueLabel": "NPS", "value": "NPS"},
         )
+
+    def test_player_link_exact_and_unknown(self):
+        client = client_with_mock_session()
+        for result, expected in [
+            ({"records": [], "totalRecordsCount": 0}, False),
+            ({"records": [{"username":"sample","playerId":123}]}, True),
+            ({"records": [{"username":"sample","playerId":321}]}, False),
+            ({"records": [{"username":"other","playerId":123}]}, None),
+            (None, None), ("ex", None), ([], None)
+        ]:
+            client._official_request = Mock(return_value={"status": True,"result":result})
+            self.assertIs(client._check_player_link("sample","123"),expected)
+
+    def test_no_reservation_for_unlinked_player(self):
+        from telegram_bot.handlers import menu
+        user = {"ichancy_username":"sample", "player_id":"123"}
+        for linked in (False, None, True):
+            with patch.object(menu.repo,"get_user",return_value=user), \
+                 patch.object(menu.repo,"reserve_game_deposit_atomic",return_value={"success":False}) as reserve, \
+                 patch.object(menu,"send_game_log_message",new=AsyncMock()), \
+                 patch.object(menu,"ichancy_api_client",new=AsyncMock()) as api:
+                api.get_player_balance.return_value = None
+                api.check_player_link.return_value = linked
+                asyncio.run(menu.deposit_to_player_game("123",200,AsyncMock()))
+                self.assertEqual(reserve.call_count,int(linked is True))
+                api.deposit_to_player.assert_not_awaited()
 
     def test_player_search_uses_documented_exact_username_filter(self):
         client = client_with_mock_session()

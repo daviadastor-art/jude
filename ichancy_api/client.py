@@ -374,7 +374,7 @@ class IChancyClient:
                 return None
         return None
 
-    def _official_player_id(self, target_username):
+    def _agent_search(self, target_username):
         payload = {
             "start": 0,
             "limit": 20,
@@ -383,6 +383,34 @@ class IChancyClient:
             },
         }
         data = self._official_request("/global/api/UserApi/getPlayersForCurrentAgent", payload, "official player search")
+        return data
+
+    def _check_player_link(self, username, player_id):
+        """Read only. Never infer ownership from an empty wallet or change IDs."""
+        if not username or not player_id:
+            return None
+        data = self._agent_search(username)
+        if not isinstance(data, dict) or data.get("status") is not True or data.get("_http_status", 200) != 200:
+            return None
+        if any(isinstance(n, dict) and n.get("status") == "error" for n in data.get("notification") or []):
+            return None
+        result = data.get("result")
+        records = result.get("records") if isinstance(result, dict) else result
+        if not isinstance(records, list):
+            return None
+        if not records:
+            return False if isinstance(result,dict) and str(result.get("totalRecordsCount")) == "0" else None
+        matches = [r for r in records if isinstance(r,dict) and
+                   str(r.get("username") or r.get("userName") or r.get("login") or "").strip().casefold() == username.strip().casefold()]
+        if len(matches) != 1 or not matches[0].get("playerId"):
+            return None
+        return str(matches[0]["playerId"]) == str(player_id)
+
+    async def check_player_link(self, username, player_id):
+        return await asyncio.to_thread(self._check_player_link, username, player_id)
+
+    def _official_player_id(self, target_username):
+        data = self._agent_search(target_username)
         if not isinstance(data, dict):
             return None
         result = data.get("result")
