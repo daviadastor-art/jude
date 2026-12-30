@@ -1196,7 +1196,7 @@ def reserve_game_deposit_atomic(telegram_id, amount, player_id):
         conn = DatabaseManager.get_connection()
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT bot_balance, cashback_pending_balance, checkin_pending_balance, promo_pending_balance FROM users WHERE telegram_id = %s FOR UPDATE",
+            "SELECT bot_balance, cashback_pending_balance, checkin_pending_balance, promo_pending_balance, wheel_charge_pct FROM users WHERE telegram_id = %s FOR UPDATE",
             (tid,)
         )
         row = cursor.fetchone()
@@ -1207,7 +1207,11 @@ def reserve_game_deposit_atomic(telegram_id, amount, player_id):
         if cash_amount == 0 and cashback_amount + checkin_amount + promo_amount <= 0:
             conn.rollback()
             return {'success': False, 'reason': 'invalid_amount', 'message': 'No game-eligible balance'}
-        bonus_amount = calculate_game_bonus_for_deposit(cash_amount)
+        wheel_pct = int(row[4] or 0) if len(row)>4 and cash_amount else 0
+        wheel_extra = cash_amount * wheel_pct // 100
+        if not wheel_extra:
+            wheel_pct = 0
+        bonus_amount = calculate_game_bonus_for_deposit(cash_amount) + wheel_extra
         total_to_game = cash_amount + bonus_amount + cashback_amount + checkin_amount + promo_amount
         cursor.execute(
             """UPDATE users
@@ -1235,6 +1239,9 @@ def reserve_game_deposit_atomic(telegram_id, amount, player_id):
              cash_amount, bonus_amount, '', cashback_amount, checkin_amount, promo_amount)
         )
         tx_id = cursor.fetchone()[0]
+        if wheel_pct:
+            cursor.execute("UPDATE users SET wheel_charge_pct=0 WHERE telegram_id=%s",(tid,))
+            cursor.execute("UPDATE transactions SET wheel_charge_pct=%s WHERE id=%s",(wheel_pct,tx_id))
         conn.commit()
         return {'success': True, 'tx_id': tx_id, 'old_balance': old_balance,
                 'new_balance': int(updated[0] or 0), 'old_bonus_balance': 0,
@@ -1354,7 +1361,8 @@ def revert_game_transaction(tx_id):
         user_telegram_id, tx_type, amount, status, original_amount, converted_amount_syp, external_ref, cashback_amount_syp, checkin_amount_syp, promo_amount_syp = tx_row
         if status == 'pending':
             if tx_type == 'deposit_to_game':
-                cash_refund = int(float(original_amount or amount or 0))
+                cash_refund = int(float(original_amount if original_amount is not None else amount or 0))
+                cursor.execute("UPDATE users SET wheel_charge_pct=wheel_charge_pct+t.pct FROM (SELECT wheel_charge_pct AS pct FROM transactions WHERE id=%s) t WHERE telegram_id=%s", (int(tx_id),str(user_telegram_id)))
                 cashback_refund = int(float(cashback_amount_syp or 0))
                 checkin_refund = int(float(checkin_amount_syp or 0))
                 promo_refund = int(float(promo_amount_syp or 0))
@@ -5287,11 +5295,9 @@ def get_wheel_user_state(telegram_id, include_history=True):
         wheel_enabled = bool((cursor.fetchone() or (True,))[0])
         cursor.execute("SELECT paid_spins, free_spins, luck_boost, total_spins FROM wheel_wallets WHERE telegram_id = %s", (str(telegram_id),))
         wallet = cursor.fetchone() or (0, 0, 0, 0)
-        cursor.execute("SELECT id, prize_type, prize_value, weight, label, config_key FROM wheel_prizes WHERE is_active = TRUE ORDER BY id")
+        cursor.execute("SELECT id, prize_type, prize_value, weight, label, config_key FROM wheel_prizes WHERE is_active = TRUE AND NOT deleted AND btrim(label) <> '' ORDER BY id")
         raw_prizes = cursor.fetchall()
-        cursor.execute("SELECT prize_type FROM wheel_reward_claims WHERE telegram_id=%s", (str(telegram_id),))
-        claimed_types = {r[0] for r in cursor.fetchall()}
-        prizes = [{'id': int(r[0]), 'type': r[1], 'value': float(r[2] or 0), 'weight': float(r[3] or 0), 'label': r[4], 'config_key': r[5]} for r in raw_prizes if not (r[1] in ('loss_cashback','first_deposit_bonus') and r[5] in claimed_types)]
+        prizes = [{'id': int(r[0]), 'type': r[1], 'value': float(r[2] or 0), 'weight': float(r[3] or 0), 'label': r[4], 'config_key': r[5]} for r in raw_prizes]
         history = []
         if include_history:
             cursor.execute("""SELECT id, spin_source, prize_type, prize_value, prize_label, created_at, reward_code
@@ -5364,8 +5370,10 @@ def spin_wheel_wallet_atomic(telegram_id):
         paid, free, luck = int(wallet[0] or 0), int(wallet[1] or 0), float(wallet[2] or 0)
         if paid + free <= 0:
             conn.rollback(); return {'ok': False, 'reason': 'no_spins'}
-        cursor.execute("SELECT id, prize_type, prize_value, weight, label, config_key FROM wheel_prizes WHERE is_active = TRUE AND weight > 0 ORDER BY id")
-        rows = cursor.fetchall()
+        cursor.execute("SELECT id, prize_type, prize_value, weight, label, config_key FROM wheel_prizes WHERE is_active = TRUE AND NOT deleted AND btrim(label) <> '' ORDER BY id")
+        visible = cursor.fetchall()
+        layout = [dict(id=r[0],type=r[1],value=float(r[2] or 0),label=r[4]) for r in visible]
+        rows = [r for r in visible if r[3] and r[3]>0]
         cursor.execute("SELECT prize_type FROM wheel_reward_claims WHERE telegram_id=%s", (str(telegram_id),))
         claimed = {r[0] for r in cursor.fetchall()}
         rows = [r for r in rows if not (r[1] in ('loss_cashback','first_deposit_bonus') and r[5] in claimed)]
@@ -5379,7 +5387,10 @@ def spin_wheel_wallet_atomic(telegram_id):
         ptype, value = prize['type'], int(prize['value'])
         amount = 0
         gift_code = None
-        if ptype == 'cash' and value > 0:
+        if ptype == 'charge_percent' and value > 0:
+            cursor.execute("UPDATE users SET wheel_charge_pct=wheel_charge_pct+%s WHERE telegram_id=%s", (value,str(telegram_id)))
+        elif ptype == 'cash' and value > 0:
+            amount = value
             cursor.execute("UPDATE users SET bot_balance = COALESCE(bot_balance, 0) + %s WHERE telegram_id = %s", (value, str(telegram_id)))
         elif ptype == 'bonus_percent' and value > 0:
             cursor.execute("UPDATE users SET wheel_bonus_percent = GREATEST(COALESCE(wheel_bonus_percent, 0), %s) WHERE telegram_id = %s", (value, str(telegram_id)))
@@ -5433,7 +5444,7 @@ def spin_wheel_wallet_atomic(telegram_id):
         if ptype in ('bot_balance_percent','cash','loss_cashback','code'):
             cursor.execute("UPDATE wheel_spins SET reward_amount=%s WHERE id=%s", (amount, spin_id))
         conn.commit()
-        return {'ok': True, 'spin_id': spin_id, 'source': source, 'prize_id': prize['id'], 'prize_type': ptype,
+        return {'ok': True, 'spin_id': spin_id, 'source': source, 'layout': layout, 'prize_id': prize['id'], 'prize_type': ptype,
                 'prize_value': value, 'reward_amount': amount, 'label': prize['label'], 'current_spins': paid + free,
                 'paid_spins': paid, 'free_spins': free, 'luck_boost': luck if ptype == 'luck' else 0,
                 'gift_code': gift_code if ptype == 'code' else None}
@@ -5447,17 +5458,17 @@ def spin_wheel_wallet_atomic(telegram_id):
 
 
 def create_wheel_prize(prize_type, prize_value, weight, label, created_by=None):
-    allowed = {'cash', 'bonus_percent', 'free_spin', 'retry', 'luck', 'nothing', 'loss_cashback', 'code', 'bot_balance_percent', 'first_deposit_bonus'}
-    if prize_type not in allowed or float(weight) <= 0 or float(prize_value) < 0:
+    allowed = {'item', 'charge_percent', 'cash', 'bonus_percent', 'free_spin', 'retry', 'luck', 'nothing', 'loss_cashback', 'code', 'bot_balance_percent', 'first_deposit_bonus'}
+    if prize_type not in allowed or not str(label).strip() or not 0 <= float(weight) <= 100 or not 0 <= float(prize_value) < 10**13:
         return None
-    row = DatabaseManager.execute_query("""INSERT INTO wheel_prizes (prize_type, prize_value, weight, label, created_by)
-                                         VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-                                       (prize_type, float(prize_value), float(weight), str(label)[:180], str(created_by) if created_by else None), fetch='one')
+    row = DatabaseManager.execute_query("""INSERT INTO wheel_prizes (prize_type, prize_value, weight, label, created_by, config_key)
+                                         VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                                       (prize_type, float(prize_value), float(weight), str(label).strip()[:180], str(created_by) if created_by else None, 'custom_'+uuid.uuid4().hex), fetch='one')
     return int(row[0]) if row else None
 
 
 def list_wheel_prizes(include_inactive=True):
-    where = '' if include_inactive else 'WHERE is_active = TRUE'
+    where = 'WHERE NOT deleted' if include_inactive else 'WHERE NOT deleted AND is_active = TRUE'
     return DatabaseManager.execute_query_dict(f"SELECT * FROM wheel_prizes {where} ORDER BY id DESC", fetch='all')
 
 
@@ -5466,26 +5477,23 @@ def disable_wheel_prize(prize_id):
 
 
 def delete_wheel_prize(prize_id):
-    row = DatabaseManager.execute_query("""WITH deleted AS (
-            DELETE FROM wheel_prizes WHERE id = %s RETURNING id
-        ), cleared_history AS (
-            UPDATE wheel_spins SET prize_id = NULL
-            WHERE prize_id IN (SELECT id FROM deleted) RETURNING id
-        )
-        SELECT deleted.id FROM deleted CROSS JOIN (SELECT COUNT(*) FROM cleared_history) AS history""",
-        (int(prize_id),), fetch='one')
-    return bool(row)
+    # Keep config_key reserved so startup seeding cannot restore deleted defaults.
+    return bool(DatabaseManager.execute_query(
+        "UPDATE wheel_prizes SET deleted=TRUE,is_active=FALSE WHERE id=%s AND NOT deleted RETURNING id",
+        (int(prize_id),), fetch='one'))
 
 
 def update_wheel_prize(prize_id, label=None, prize_value=None, weight=None, is_active=None):
-    if weight is not None and float(weight) < 0:
+    if label is not None and not str(label).strip():
+        return delete_wheel_prize(prize_id)
+    if weight is not None and not 0 <= float(weight) <= 100:
         return False
     if prize_value is not None and float(prize_value) < 0:
         return False
     row = DatabaseManager.execute_query("""UPDATE wheel_prizes SET
         label=COALESCE(%s,label), prize_value=COALESCE(%s,prize_value),
         weight=COALESCE(%s,weight), is_active=COALESCE(%s,is_active)
-        WHERE id=%s RETURNING id""", (str(label)[:180] if label is not None else None,
+        WHERE id=%s AND NOT deleted RETURNING id""", (str(label)[:180] if label is not None else None,
         float(prize_value) if prize_value is not None else None,
         float(weight) if weight is not None else None, is_active, int(prize_id)), fetch='one')
     return bool(row)
@@ -5641,27 +5649,25 @@ def check_and_process_vip_upgrade(telegram_id, new_deposit_amount):
 # ==================== 💸 الكاش باك الأسبوعي (Weekly Cashback) ====================
 
 def get_cashback_settings():
-    """جلب إعدادات الكاش باك."""
-    feat = get_user_features_settings()
-    return {
-        'cashback_enabled': feat.get('cashback_enabled', True),
-        'cashback_pct': float(feat.get('cashback_pct') or 3),
-        'cashback_min_loss': int(feat.get('cashback_min_loss') or 50000),
-    }
+    from database.jude_cashback import config
+    prefs=config()
+    return dict(cashback_enabled=prefs['enabled'] and prefs['weekly'],
+                cashback_pct=prefs['w_pct'], cashback_min_loss=prefs['w_min'])
 
 
-def update_cashback_settings(enabled=None, pct=None, min_loss=None):
-    """تحديث إعدادات الكاش باك."""
-    current = get_user_features_settings()
-    new_enabled = enabled if enabled is not None else current.get('cashback_enabled', True)
-    new_pct = pct if pct is not None else current.get('cashback_pct', 5)
-    new_min = min_loss if min_loss is not None else current.get('cashback_min_loss', 50000)
-    DatabaseManager.execute_query("""
-        UPDATE user_features_settings
-        SET cashback_enabled = %s, cashback_pct = %s, cashback_min_loss = %s, updated_at = CURRENT_TIMESTAMP
-        WHERE id = 1
-    """, (bool(new_enabled), float(new_pct), int(new_min)))
-    invalidate_user_features_cache()
+def update_cashback_settings(enabled=None,pct=None,min_loss=None):
+    from database.jude_cashback import tx
+    patch={}
+    if enabled is not None:
+        patch['weekly']=bool(enabled)
+    if pct is not None:
+        if not 0<=pct<=100: raise ValueError('pct')
+        patch['w_pct']=float(pct)
+    if min_loss is not None:
+        if not 0<=min_loss<=10**12: raise ValueError('minimum')
+        patch['w_min']=int(min_loss)
+    with tx() as c:
+        c.execute("UPDATE jude_cb_config SET prefs=prefs || %s WHERE id=1",(Json(patch),))
 
 
 def get_user_weekly_game_activity(telegram_id, current_game_balance=None):
@@ -5714,143 +5720,30 @@ def has_cashback_this_week(telegram_id):
     return result is not None
 
 
-def process_weekly_cashback_for_user(telegram_id, current_game_balance=None):
-    """معالجة الكاش باك لمستخدم واحد.
-
-    current_game_balance: الرصيد الحيّ في اللعبة (يُجلب من iChancy API في الطبقة async)
-    لحساب الخسارة الحقيقية (الحرق). إن كان None يُستخدم الحساب المبسّط (شحن−سحب).
-    """
-    tid = str(telegram_id)
-    settings = get_cashback_settings()
-    if not settings.get('cashback_enabled', True):
-        return {'ok': False, 'reason': 'disabled'}
-
-    if has_cashback_this_week(tid):
-        return {'ok': False, 'reason': 'already_paid'}
-
-    activity = get_user_weekly_game_activity(tid, current_game_balance=current_game_balance)
-    net_loss = activity['net_loss']
-    min_loss = settings.get('cashback_min_loss', 50000)
-
-    if net_loss < min_loss:
-        return {'ok': False, 'reason': 'below_min', 'net_loss': net_loss, 'min': min_loss}
-
-    pct = settings.get('cashback_pct', 5)
-    cashback = int(net_loss * pct / 100.0)
-    if cashback <= 0:
-        return {'ok': False, 'reason': 'zero_cashback'}
-
-    now = get_syria_now()
-    week_start = now.date() - timedelta(days=now.weekday())
-    week_end = week_start + timedelta(days=6)
-
-    conn = None
-    cursor = None
-    try:
-        conn = DatabaseManager.get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT cashback_pending_balance FROM users WHERE telegram_id = %s FOR UPDATE", (tid,))
-        if not cursor.fetchone():
-            conn.rollback()
-            return {'ok': False, 'reason': 'user_not_found'}
-        cursor.execute(
-            "UPDATE users SET cashback_pending_balance = COALESCE(cashback_pending_balance, 0) + %s WHERE telegram_id = %s",
-            (cashback, tid)
-        )
-        cursor.execute(
-            """INSERT INTO cashback_payouts (telegram_id, week_start, week_end, total_deposited, total_withdrawn, net_loss, cashback_amount)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-            (tid, week_start, week_end, activity['deposited'], activity['withdrawn'], net_loss, cashback)
-        )
-        conn.commit()
-        return {'ok': True, 'cashback': cashback, 'net_loss': net_loss, 'pct': pct}
-    except Exception as e:
-        if conn:
-            conn.rollback()
-        logger.error(f"process_weekly_cashback_for_user error: {e}")
-        return {'ok': False, 'reason': 'error', 'message': str(e)}
-    finally:
-        if cursor:
-            cursor.close()
-        if conn:
-            DatabaseManager.put_connection(conn)
+def process_weekly_cashback_for_user(telegram_id,current_game_balance=None):
+    """Compatibility entry point. Never use a manual live balance as a cutoff."""
+    from database.jude_cashback import pay
+    count,amount=pay('weekly',uid=str(telegram_id))
+    return {'ok':bool(count),'cashback':amount,'reason':None if count else 'no_pending'}
 
 
 async def process_all_weekly_cashbacks(bot=None):
-    """معالجة الكاش باك لجميع المستخدمين المؤهلين (تُستدعى أسبوعياً)."""
-    settings = await asyncio.to_thread(get_cashback_settings)
-    if not settings.get('cashback_enabled', True):
-        return {'processed': 0, 'skipped': 'disabled'}
-
-    # جلب كل المستخدمين الذين لديهم نشاط في اللعبة هذا الأسبوع
-    rows = await asyncio.to_thread(DatabaseManager.execute_query_dict,
-        """SELECT DISTINCT t.user_telegram_id FROM transactions t
-           WHERE t.type IN ('deposit_to_game', 'withdraw_from_game')
-           AND t.status IN ('completed', 'approved')
-           AND t.created_at >= CURRENT_DATE - INTERVAL '7 days'""",
-        fetch='all'
-    ) or []
-
-    # نجلب الرصيد الحيّ من iChancy لحساب الخسارة الحقيقية (الحرق)
-    from ichancy_api.client import ichancy_api_client
-
-    processed = 0
-    total_paid = 0
-    for row in rows:
-        tid = row.get('user_telegram_id')
-        if not tid:
-            continue
-        # جلب الرصيد الحيّ في اللعبة (إن أمكن) لحساب الخسارة الحقيقية
-        live_balance = None
-        try:
-            u = await asyncio.to_thread(get_user, tid)
-            pid = u.get('player_id') if u else None
-            if pid:
-                raw_bal = await asyncio.to_thread(ichancy_api_client.get_player_balance, pid)
-                if raw_bal is not None:
-                    live_balance = int(raw_bal)
-                else:
-                    live_balance = await asyncio.to_thread(get_user_game_balance, tid)
-        except Exception as e:
-            logger.warning(f"cashback: failed to fetch live balance for {tid}: {e}")
-            live_balance = await asyncio.to_thread(get_user_game_balance, tid)
-        result = await asyncio.to_thread(
-            process_weekly_cashback_for_user,
-            tid,
-            current_game_balance=live_balance,
-        )
-        if result.get('ok'):
-            processed += 1
-            total_paid += result['cashback']
-            # إشعار المستخدم
-            if bot:
-                try:
-                    await bot.send_message(
-                        chat_id=tid,
-                        text=(
-                            f"💸 <b>كاش باك أسبوعي!</b>\n\n"
-                            f"📊 خسارتك هذا الأسبوع: <code>{result['net_loss']:,} ل.س</code>\n"
-                            f"💰 نسبة الاسترجاع: <code>{result['pct']}%</code>\n"
-                            f"💸 تم تسجيل كاش باك مستحق: <code>{result['cashback']:,} ل.س</code>\n"
-                            f"🎮 سيُضاف تلقائياً إلى حساب اللعبة بعد أول عملية شحن ناجحة."
-                        ),
-                        parse_mode="HTML"
-                    )
-                except Exception:
-                    pass
-    logger.info(f"Weekly cashback: processed {processed} users, paid {total_paid} total.")
-    return {'processed': processed, 'total_paid': total_paid}
+    from database.jude_cashback import pay
+    n,total=await asyncio.to_thread(pay,'weekly')
+    return {'processed':n,'total_paid':total}
 
 
 def get_cashback_stats():
     """إحصائيات الكاش باك."""
     today = DatabaseManager.execute_query(
         """SELECT COUNT(*), COALESCE(SUM(cashback_amount), 0), COALESCE(SUM(net_loss), 0)
-           FROM cashback_payouts WHERE created_at >= CURRENT_DATE - INTERVAL '7 days'""",
+           FROM (SELECT cashback_amount,net_loss,created_at FROM cashback_payouts UNION ALL
+                 SELECT amount,loss,paid FROM jude_cb_awards WHERE program='weekly' AND paid IS NOT NULL) AS payouts
+           WHERE created_at >= CURRENT_DATE - INTERVAL '7 days'""",
         fetch='one'
     )
     total = DatabaseManager.execute_query(
-        "SELECT COUNT(*), COALESCE(SUM(cashback_amount), 0) FROM cashback_payouts",
+        "SELECT COUNT(*), COALESCE(SUM(cashback_amount), 0) FROM (SELECT cashback_amount FROM cashback_payouts UNION ALL SELECT amount FROM jude_cb_awards WHERE program='weekly' AND paid IS NOT NULL) AS payouts",
         fetch='one'
     )
     return {

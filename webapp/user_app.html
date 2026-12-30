@@ -817,19 +817,19 @@ function renderCashback(d){
   if(!cb.enabled){box.innerHTML='';return}
   const loss=cb.week_net_loss||0;
   const expected=cb.expected_cashback||0;
-  const pct=cb.pct||5;
-  const minLoss=cb.min_loss||50000;
+  const pct=cb.pct??5;
+  const minLoss=cb.minimum??50;
   
   let statusText='';
   let statusColor='var(--hint)';
   if(cb.already_paid){
-    statusText='✔️ تم صرف كاش باك هذا الأسبوع';
+    statusText='✔️ تم صرف تعويض آخر دورة أسبوعية';
     statusColor='var(--green)';
-  }else if(loss>=minLoss){
+  }else if(expected>0){
     statusText=`🧧 كاش باك متوقع: ${fmt(expected)} ل.س جديدة`;
     statusColor='var(--gold)';
   }else{
-    statusText=`الحد الأدنى للخسارة: ${fmt(minLoss)} ل.س جديدة`;
+    statusText=`أقل تعويض: ${fmt(minLoss)} ل.س جديدة`;
   }
   
   box.innerHTML=`
@@ -849,7 +849,7 @@ function renderCashback(d){
         </div>
       </div>
       <div style="font-size:13px;font-weight:700;color:${statusColor};text-align:center;padding:6px">${statusText}</div>
-      <div style="font-size:10px;color:var(--hint);text-align:center">صافي خسارة الأسبوع: ${fmt(loss)} ل.س جديدة — يُصرف كل يوم اثنين تلقائياً</div>
+      <div style="font-size:10px;color:var(--hint);text-align:center">صافي خسارة الأسبوع: ${fmt(loss)} ل.س جديدة — يُصرف بعد موافقة الإدارة • إغلاق 23:00</div>
     </div>
   `;
 }

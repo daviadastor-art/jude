@@ -1010,6 +1010,7 @@ class DatabaseManager:
         WHERE id = 1;
         """
 
+        from database.jude_cashback import cashback_schema
         table_queries = [
             users_table,
             referrals_table,
@@ -1091,7 +1092,12 @@ class DatabaseManager:
             wheel_prizes_table,
             alter_wheel_prize_key,
             wheel_prize_key_unique,
-            retire_legacy_wheel_defaults,
+            "ALTER TABLE wheel_prizes ADD COLUMN IF NOT EXISTS deleted BOOLEAN NOT NULL DEFAULT FALSE",
+            "UPDATE wheel_prizes SET is_active=FALSE WHERE config_key IS NULL AND created_by='system'",
+            "UPDATE wheel_prizes SET config_key='custom_'||id WHERE config_key IS NULL AND created_by IS DISTINCT FROM 'system'",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS wheel_charge_pct INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS wheel_charge_pct INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS cb_before NUMERIC, ADD COLUMN IF NOT EXISTS cb_player TEXT",
             migrate_random_code_prize,
             seed_requested_wheel_prizes,
             wheel_reward_claims_table,
@@ -1112,6 +1118,7 @@ class DatabaseManager:
             alter_feat_cashback_pct,
             alter_feat_cashback_min,
             cashback_payouts_table,
+            *cashback_schema,
             affiliate_weekly_commissions_table,
             alter_users_total_deposits,
             alter_users_vip_tier,

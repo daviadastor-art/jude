@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import asyncio
+import html
 from decimal import Decimal, InvalidOperation
 
 from config import settings
@@ -28,13 +30,18 @@ def _format_live_amount(value):
         return "غير متاح"
 
 
-async def send_game_log_message(bot, text, parse_mode="HTML"):
+async def send_game_log_message(bot, text, parse_mode="HTML", uid=None):
     """Send a game-operation event only to the configured game log group."""
     chat_id = getattr(settings, "GAME_LOG_GROUP_ID", None)
     if not chat_id:
         return False
     try:
-        await bot.send_message(chat_id=chat_id, text=text, parse_mode=parse_mode)
+        kwargs = {}
+        if uid:
+            from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+            kwargs["reply_markup"] = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="📒 سجل iChancy",callback_data=f"jlog:{uid}")]])
+        await bot.send_message(chat_id=chat_id, text=text, parse_mode=parse_mode, **kwargs)
         return True
     except Exception as exc:
         logger.warning("send_game_log_message failed: %s", exc)
@@ -61,3 +68,40 @@ def format_game_daily_report(stats, report_date):
         f"💼 رصيد وكيل iChancy الحي: <code>{_format_live_amount(stats.get('agent_balance'))} ل.س</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━━"
     )
+
+
+async def wheel_event(bot,uid,result):
+    try:
+        from database import repository as repo
+        user=await asyncio.to_thread(repo.get_user, str(uid)) or {}
+        name=html.escape(str(user.get('telegram_username') or '—'))
+        if 'price' in result:
+            heading='شراء لفّة'
+            detail=f"💵 السعر: {result['price']:,} ل.س\n👛 الرصيد بعد الشراء: {result['new_balance']:,} ل.س"
+        else:
+            heading='نتيجة اللفّة'
+            detail=(f"🎁 {html.escape(str(result['label']))} • رقم {result['spin_id']}\n"
+                    f"🎟 {'مجانية' if result['source']=='free' else 'مدفوعة'}")
+            if result.get('prize_type')=='item':
+                detail+='\n📦 جائزة عينية بانتظار تسليم الإدارة'
+            elif result.get('reward_amount'):
+                detail+=f"\n💵 قيمة الجائزة: {result['reward_amount']:,} ل.س"
+        await send_game_log_message(bot,f"🎡 <b>JudeSpin — {heading}</b>\n👤 {name} • <code>{uid}</code>\n{detail}\nاللفّات المتبقية: {result['current_spins']}")
+    except Exception:
+        logger.warning("Wheel notification unavailable")
+
+
+async def last_deposit(uid):
+    try:
+        from database.connection import DatabaseManager
+        row=await asyncio.to_thread(DatabaseManager.execute_query,
+            """SELECT amount,payment_method,original_currency,created_at,id FROM transactions
+               WHERE user_telegram_id=%s AND type='deposit_bot' AND status IN ('completed','approved')
+               ORDER BY coalesce(reviewed_at,created_at) DESC LIMIT 1""",(str(uid),),'one')
+        if row:
+            from database.repository import SYRIA_TZ
+            return (f"\n🧾 آخر إيداع مؤكد #{row[4]} • {html.escape(str(row[1]))} • "
+                    f"{row[0]:,} ل.س • {row[3].astimezone(SYRIA_TZ):%m-%d %H:%M}\n")
+    except Exception:
+        logger.warning("Deposit summary unavailable")
+    return "\n"

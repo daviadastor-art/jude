@@ -37,7 +37,7 @@ from telegram_bot.keyboards.inline import (
     get_wheel_url,
 )
 from telegram_bot.button_editor import make_keyboard_markup as InlineKeyboardMarkup
-from telegram_bot.game_logs import send_game_log_message
+from telegram_bot.game_logs import send_game_log_message, last_deposit
 from telegram_bot.gift_code_messages import format_code_redemption_alert
 from telegram_bot.deposit_audit import build_deposit_audit_block
 
@@ -189,7 +189,7 @@ async def forward_support_message_to_admins(message: Message):
         f"🔖 <b>Telegram ID:</b> <code>{sender.id}</code>\n"
         f"🔷 <b>رصيد البوت:</b> <code>{bot_balance:,} ل.س جديدة</code>\n"
         f"🕹️ <b>iChancy:</b> <code>{ichancy_username}</code>\n"
-        f"🗝️ <b>Player ID:</b> <code>{html.escape(str(player_id))}</code>"
+        f"🆔 <b>آيدي اللاعب:</b> <code>{html.escape(str(player_id))}</code>"
     )
     reply_markup = get_admin_reply_keyboard(sender.id)
 
@@ -601,11 +601,14 @@ async def start_gift_flow(target_message, user_id, state: FSMContext, edit=False
     return True
 
 def format_deposit_admin_message(tx_id, telegram_id, username, amount, currency, gateway, transfer_number, amount_syp, user_balance, player_id=None, ichancy_username=None):
-    username_text = f"@{username}" if username else "بدون معرف"
+    username_text = html.escape(f"@{username}" if username else "بدون معرف")
+    transfer_number = html.escape(str(transfer_number))
+    if ichancy_username:
+        ichancy_username=html.escape(str(ichancy_username))
     gateway_labels = {'wish_usd': 'Wish Money (USD)'}
     gateway_name = gateway_labels.get(gateway, gateway.upper())
     msg = (
-        "📨 <b>طلب إيداع جديد</b>\n\n"
+        "📥 <b>طلب إيداع جديد</b> • ⏳ بانتظار المراجعة\n\n"
         f"🔖 <b>رقم الطلب:</b> <code>#{tx_id}</code>\n━━━━━━━━━━━━━━━\n"
         f"🧑‍💼 <b>المستخدم:</b> {username_text}\n"
         f"💬 <b>Telegram ID:</b> <code>{telegram_id}</code>\n"
@@ -652,11 +655,11 @@ def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gat
         else ""
     )
     msg = (
-        f"📤 <b>طلب سحب #{tx_id} — ⏳ بانتظار موافقة الإدارة</b>\n"
+        f"📤 <b>طلب سحب #{tx_id}</b> • ⏳ بانتظار موافقة الإدارة\n"
         "عند الموافقة اليدوية يُسجَّل التحويل بعد تنفيذه من الإدارة؛ والتحويل الآلي متاح فقط للوسائل المدعومة.\n"
         "━━━━━━━━━━━━━━━\n"
         f"👤 <b>اللاعب:</b> {name_text}\n💬 <b>تيليغرام:</b> {username_text}\n"
-        f"🔢 <b>معرّفه:</b> {html.escape(str(player_id or 'غير متوفر'))}\n🆔 <b>آيدي تيليغرام:</b> <code>{telegram_id}</code>\n"
+        f"🎮 <b>آيدي اللاعب:</b> {html.escape(str(player_id or 'غير متوفر'))}\n🆔 <b>آيدي تيليغرام:</b> <code>{telegram_id}</code>\n"
     )
     if ichancy_username:
         msg += f"🎮 <b>حساب iChancy:</b> <code>{html.escape(str(ichancy_username))}</code>\n"
@@ -697,6 +700,19 @@ def format_withdraw_admin_message(tx_id, telegram_id, username, entered_syp, gat
 # 🌟 دوال الإيداع والسحب من / إلى اللعبة (مضافة للاستخدام المستقبلي)
 # ================================================================
 
+async def cashier_text():
+    value=await _read_live_ichancy_balance(ichancy_api_client.get_admin_balance)
+    return f"{value:,.2f} ل.س" if value is not None else "غير متاح"
+
+
+async def save_cb_before(tx_id,player_id,value):
+    from database.jude_cashback import record_before
+    try:
+        await asyncio.to_thread(record_before,tx_id,player_id,value)
+    except Exception:
+        logger.exception("Could not save pre-transfer balance for cashback")
+
+
 async def _read_live_ichancy_balance(reader, *args):
     """Best-effort balance read; failures must never block a game operation."""
     try:
@@ -710,7 +726,9 @@ async def _read_live_ichancy_balance(reader, *args):
 
 def _balance_transition(label, before, after):
     if before is None or after is None:
-        return ""
+        first=f"{before:,.2f}" if before is not None else "غير متاح"
+        last=f"{after:,.2f}" if after is not None else "غير متاح"
+        return f"\n{label}\nقبل: {first} ← بعد: {last}"
     delta = after - before
     sign = "+" if delta >= 0 else "−"
     return (
@@ -783,6 +801,7 @@ async def deposit_to_player_game(
             return False
 
         tx_id = reserve['tx_id']
+        await save_cb_before(tx_id,player_id,player_balance_before)
         bonus_amount = int(reserve.get('bonus_amount') or 0)
         cashback_amount = int(reserve.get('cashback_amount') or 0)
         checkin_amount = int(reserve.get('checkin_amount') or 0)
@@ -861,25 +880,27 @@ async def deposit_to_player_game(
         )
         balance_details = (
             _balance_transition("🎮 رصيد حساب اللاعب في iChancy", player_balance_before, player_balance_after)
-            + _balance_transition("🏦 رصيد وكيل iChancy", agent_balance_before, agent_balance_after)
+            + _balance_transition("🏦 رصيد الكاشير (الوكيل)", agent_balance_before, agent_balance_after)
         )
         log_text = (
             f"📒 <b>سجل iChancy — 💳 شحن حساب iChancy</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🧑‍💼 المستخدم: {username} ({user_id})\n"
-            f"🕹️ حساب اللعبة: {player_id}\n"
+            f"👤 {html.escape(str(username))} • آيدي <code>{user_id}</code>\n"
+            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • اللاعب <code>{player_id}</code>\n━━━━━━━━━━━━━━\n"
             f"🪙 الشحن النقدي: {cash_amount:,} ل.س جديدة\n"
             f"🧧 بونص اللعب المرفق: {bonus_amount:,} ل.س جديدة\n"
             f"🎟️ رصيد الأكواد المستخدم: {promo_amount:,} ل.س جديدة\n"
+            f"💎 التعويض: {cashback_amount:,} • الحضور: {checkin_amount:,} ل.س\n"
             f"💹 الإجمالي المحوّل: {api_total_to_game:,} ل.س جديدة\n"
-            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت"
+            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت بنجاح\n━━━━━━━━━━━━━━"
             f"{balance_details}\n"
             f"\n👛 رصيد المستخدم في البوت بعد الشحن: {int(confirmation.get('bot_balance') or 0):,} ل.س جديدة\n"
+            f"{await last_deposit(user_id)}"
             "ℹ️ أرصدة المنصة تُقرأ قبل العملية وبعدها وقد تتأثر بحركة متزامنة لمستخدمين آخرين.\n"
             "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⏰ الوقت: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+            f"⏰ الوقت: {repo.get_syria_now().strftime('%Y-%m-%d %H:%M:%S')}"
         )
-        await send_game_log_message(bot, log_text)
+        await send_game_log_message(bot, log_text,uid=user_id)
         return {
             'success': True,
             'cash_amount': cash_amount,
@@ -969,6 +990,7 @@ async def withdraw_from_player_game(
             status='pending'
         )
 
+        await save_cb_before(tx_id,player_id,player_balance_before)
         # 🔐 الخطوة 2: استدعاء iChancy API
         logger.info(f"📨 Calling API withdrawFromPlayer: player_id={player_id}, amount_nsp={int(amount_nsp)}")
         withdraw_result = await ichancy_api_client.withdraw_from_player(
@@ -1040,25 +1062,25 @@ async def withdraw_from_player_game(
             agent_balance_after = await _read_live_ichancy_balance(ichancy_api_client.get_admin_balance)
             balance_details = (
                 _balance_transition("🎮 رصيد حساب اللاعب في iChancy", player_balance_before, player_balance_after)
-                + _balance_transition("🏦 رصيد وكيل iChancy", agent_balance_before, agent_balance_after)
+                + _balance_transition("🏦 رصيد الكاشير (الوكيل)", agent_balance_before, agent_balance_after)
             )
         else:
             balance_details = "\nℹ️ تمت تسوية الرصيد ضمن عملية سحب جماعي مؤكدة من iChancy."
         log_text = (
             f"📒 <b>سجل iChancy — 💸 سحب من حساب iChancy</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🧑‍💼 المستخدم: {username} ({user_id})\n"
-            f"🕹️ حساب اللعبة: {player_id}\n"
+            f"👤 {html.escape(str(username))} • آيدي <code>{user_id}</code>\n"
+            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • اللاعب <code>{player_id}</code>\n━━━━━━━━━━━━━━\n"
             f"💹 المسحوب من اللعبة: {int(amount_nsp):,} ل.س جديدة\n"
             f"🔷 المبلغ الكامل المضاف لرصيد البوت: {cash_credited:,} ل.س جديدة\n"
-            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت"
+            f"📍 المعاملة: <code>#{tx_id}</code>\n✅ تمّت بنجاح\n━━━━━━━━━━━━━━"
             f"{balance_details}\n"
             f"\n👛 رصيد المستخدم في البوت: {int(settlement.get('old_balance') or 0):,} ← {int(settlement.get('new_balance') or 0):,} ل.س جديدة\n"
             "ℹ️ أرصدة المنصة تُقرأ قبل العملية وبعدها وقد تتأثر بحركة متزامنة لمستخدمين آخرين.\n"
             "━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"⏰ الوقت: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+            f"⏰ الوقت: {repo.get_syria_now().strftime('%Y-%m-%d %H:%M:%S')}"
         )
-        await send_game_log_message(bot, log_text)
+        await send_game_log_message(bot, log_text,uid=user_id)
         return {'success': True, **settlement}
 
     except Exception as e:
@@ -1502,14 +1524,16 @@ async def process_ichancy_password(message: Message, state: FSMContext):
             await message.answer(success_text, reply_markup=keyboard, parse_mode="HTML")
             await send_game_log_message(
                 message.bot,
-                "🌟 <b>تسجيل لاعب جديد</b>\n\n"
-                f"🧑‍💼 تيليغرام: @{message.from_user.username if message.from_user.username else message.from_user.first_name}\n"
+                "📒 <b>سجل iChancy — 🆕 حساب جديد</b>\n\n"
+                f"🧑‍💼 تيليغرام: @{html.escape(message.from_user.username or message.from_user.first_name)}\n"
                 f"🔖 Telegram ID: <code>{telegram_id}</code>\n"
                 f"🧭 iChancy Username: <code>{html.escape(str(username))}</code>\n"
                 f"📨 Email: <code>{html.escape(str(email))}</code>\n"
                 f"🕹️ Player ID: <code>{player_id}</code>\n"
                 f"🔷 رصيد البوت: <code>{int(stored_user.get('bot_balance') or 0):,} ل.س جديدة</code>\n"
-                f"🧿 رصيد اللعبة: <code>{int(stored_user.get('game_balance') or 0):,} ل.س جديدة</code>"
+                f"🧿 رصيد اللعبة: <code>{int(stored_user.get('game_balance') or 0):,} ل.س جديدة</code>\n"
+                f"🏦 رصيد الكاشير (الوكيل): {await cashier_text()}\n"
+                f"🕒 {repo.get_syria_now():%Y-%m-%d %H:%M}",uid=telegram_id
             )
         else:
             await message.answer(
@@ -1646,7 +1670,9 @@ async def wheel_prizes_callback(callback: CallbackQuery):
     prizes = state.get('prizes') or []
     type_names = {
         'cash': 'رصيد فوري',
-        'bonus_percent': 'بونص على الشحن',
+        'bonus_percent': 'بونص على إيداع البوت', 'charge_percent':'بونص شحن iChancy',
+        'item':'جائزة عينية','code':'كود نقدي','bot_balance_percent':'بونص فوري من الرصيد',
+        'first_deposit_bonus':'بونص أول شحن','loss_cashback':'استرداد خسارة',
         'free_spin': 'لفات مجانية',
         'retry': 'إعادة محاولة',
         'luck': 'حظ أوفر',
@@ -1654,12 +1680,12 @@ async def wheel_prizes_callback(callback: CallbackQuery):
     }
     lines = ["🎁 الجوائز الموجودة في JudeSpin", "", "كل لفة يتم اختيار نتيجتها عشوائياً من الجوائز المفعّلة حالياً:", ""]
     for index, prize in enumerate(prizes, 1):
-        label = str(prize.get('label') or 'جائزة')
+        label = html.escape(str(prize.get('label') or 'جائزة'))
         kind = type_names.get(prize.get('type'), prize.get('type') or 'جائزة')
         value = float(prize.get('value') or 0)
         if value and prize.get('type') == 'cash':
             detail = f" — {int(value):,} ل.س جديدة"
-        elif value and prize.get('type') in ('bonus_percent', 'luck'):
+        elif value and prize.get('type') in ('bonus_percent','charge_percent','bot_balance_percent','loss_cashback','first_deposit_bonus','luck'):
             detail = f" — {value:g}%"
         elif value and prize.get('type') in ('free_spin', 'retry'):
             detail = f" — {int(value)}"
@@ -1668,8 +1694,23 @@ async def wheel_prizes_callback(callback: CallbackQuery):
         lines.append(f"{index}. {label}{detail}\n   النوع: {kind}")
     if not prizes:
         lines.append("لا توجد جوائز مفعّلة حالياً.")
-    await _edit_wheel_message(callback.message, "\n".join(lines), _wheel_prizes_keyboard())
+    text="\n".join(lines)
+    if len(text)>950:
+        for i in range(0,len(lines),8):
+            await callback.message.answer("\n".join(lines[i:i+8]),parse_mode="HTML",
+                                          reply_markup=_wheel_prizes_keyboard() if i+8>=len(lines) else None)
+    else:
+        await _edit_wheel_message(callback.message,text,_wheel_prizes_keyboard())
     await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data == "jcb_me")
+async def cashback_mine(callback: CallbackQuery):
+    from telegram_bot.jude_cashback import player_text
+    await safe_answer_callback(callback)
+    if callback.message.chat.id == callback.from_user.id:
+        await safe_edit_text(callback.message,await player_text(callback.from_user.id),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[premium_button(text="🏠 القائمة الرئيسية",callback_data="back_to_main_menu")]]))
 
 
 @router.callback_query(F.data == "wheel_buy_cancel")
@@ -1686,6 +1727,9 @@ async def wheel_buy_cancel_callback(callback: CallbackQuery):
 async def wheel_buy_confirm_callback(callback: CallbackQuery):
     await safe_answer_callback(callback, "⏳ جارٍ شراء اللفة...")
     result = await asyncio.to_thread(repo.buy_wheel_spin_atomic, str(callback.from_user.id))
+    if result.get('ok'):
+        from telegram_bot.game_logs import wheel_event
+        await wheel_event(callback.bot,callback.from_user.id,result)
     if not result.get('ok'):
         message = "رصيدك غير كافٍ لشراء اللفة (السعر 250 ل.س جديدة)." if result.get('reason') == 'insufficient_balance' else "تعذّر شراء اللفة الآن."
         await _edit_wheel_message(callback.message, f"⛔ {message}", _wheel_bot_keyboard())
@@ -2622,7 +2666,7 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
 
         await send_log_message(
         callback.bot,
-        "📨 <b>طلب إيداع جديد</b>\n\n"
+        "📥 <b>طلب إيداع جديد</b> • ⏳ بانتظار المراجعة\n\n"
         f"🧑‍💼 المستخدم: @{callback.from_user.username if callback.from_user.username else callback.from_user.first_name}\n"
         f"🔖 الآيدي: <code>{telegram_id}</code>\n"
         f"📍 رقم الطلب: <code>#{tx_id}</code>\n"

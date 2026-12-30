@@ -1249,8 +1249,8 @@ function renderFeatures(d){
   const vipEn=s.vip_enabled!==false;
   const vipTiers=s.vip_tiers||[[0,0,0],[500000,1,10000],[2000000,2,50000],[5000000,3,200000]];
   const cbEn=s.cashback_enabled!==false;
-  const cbPct=s.cashback_pct||5;
-  const cbMin=s.cashback_min_loss||50000;
+  const cbPct=s.cashback_pct??5;
+  const cbMin=s.cashback_min_loss??50;
   const cbs=d.cashback_stats||{};
 
   let subContent = '';
@@ -1352,7 +1352,7 @@ function renderFeatures(d){
           <div class="stat-box"><div class="stat-label">إجمالي مدفوع</div><div class="stat-value gold">${fmt(cbs.total_paid||0)}</div></div>
           <div class="stat-box"><div class="stat-label">خسائر الأسبوع</div><div class="stat-value red">${fmt(cbs.week_losses||0)}</div></div>
         </div>
-        <div class="warn-box" style="margin-top:10px">% من خسارة المستخدمين في اللعبة يرجع لهم كرصيد مكافآت أسبوعياً.</div>
+        <div class="warn-box" style="margin-top:10px">تُضاف نسبة من صافي الخسارة إلى رصيد البوت بعد موافقة الإدارة.</div>
         <div class="btn-row" style="margin-top:10px">
           <button class="btn ${cbEn?'danger':'green'}" onclick="toggleCashback(${cbEn?'false':'true'})">${cbEn?'⛔ إيقاف':'✔️ تفعيل'}</button>
         </div>
@@ -1360,7 +1360,7 @@ function renderFeatures(d){
       <div class="card">
         <div class="card-title">🛠️ إعدادات الكاش باك</div>
         <div class="field"><label>نسبة الاسترجاع %</label><input id="cb_pct" inputmode="decimal" value="${cbPct}"></div>
-        <div class="field"><label>الحد الأدنى للخسارة (ل.س)</label><input id="cb_min" inputmode="numeric" value="${cbMin}"><div class="hint">المستخدم الذي تخسر خسارته أقل من هذا المبلغ لا يحصل على كاش باك</div></div>
+        <div class="field"><label>أقل تعويض أسبوعي (ل.س)</label><input id="cb_min" inputmode="numeric" value="${cbMin}"><div class="hint">يُطبّق الحد على مبلغ التعويض بعد احتساب النسبة</div></div>
         <button class="btn green" onclick="saveCashback()">💿 حفظ إعدادات الكاش باك</button>
       </div>`;
   } else if(currentFeatureSubTab === 'leaderboard') {

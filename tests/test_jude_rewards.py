@@ -1,0 +1,175 @@
+"""Set JUDE_TEST_DSN to an isolated local PostgreSQL DB. No live platform calls."""
+import os
+import unittest
+from datetime import timedelta, date
+from decimal import Decimal
+from unittest.mock import patch
+from uuid import uuid4
+
+from database import jude_cashback as cb
+from database import repository as repo
+
+
+class BoundaryTests(unittest.TestCase):
+    def test_payout_bounds(self):
+        self.assertEqual(cb.reward(999,cb.DEFAULT,'daily'),0)
+        self.assertEqual(cb.reward(1000,cb.DEFAULT,'weekly'),50)
+        self.assertEqual(cb.reward(10000,dict(cb.DEFAULT,d_max=100),'daily'),100)
+
+
+@unittest.skipUnless(os.getenv('JUDE_TEST_DSN'), 'requires an isolated PostgreSQL database')
+class RewardsTests(unittest.TestCase):
+    def setUp(self):
+        from psycopg2.pool import ThreadedConnectionPool
+        from psycopg2.extensions import parse_dsn
+        dsn=os.environ['JUDE_TEST_DSN']
+        self.assertIn(parse_dsn(dsn)['host'],('127.0.0.1','localhost'))
+        schema='test_'+uuid4().hex
+        pool=ThreadedConnectionPool(1,5,dsn,options='-c search_path='+schema)
+        self.addCleanup(pool.closeall)
+        p=patch.object(cb.DB,'_pool',pool)
+        p.start()
+        self.addCleanup(p.stop)
+        with cb.tx() as c:
+            c.execute('CREATE SCHEMA '+schema)
+        def cleanup():
+            with cb.tx() as c:
+                c.execute('DROP SCHEMA '+schema+' CASCADE')
+        self.addCleanup(cleanup)
+        cb.DB.create_tables()
+        with cb.tx() as c:
+            c.execute("INSERT INTO users(telegram_id,player_id,bot_balance) VALUES('723','75',10000)")
+            c.execute("UPDATE wheel_prizes SET weight=0")
+            c.execute("UPDATE jude_cb_config SET installed='2026-01-01'")
+
+    def test_wheel(self):
+        small=repo.create_wheel_prize('item',0,0,'phone','1')
+        big=repo.create_wheel_prize('cash',1000,100,'1000','1')
+        self.assertTrue(small and big)
+        repo.gift_wheel_spins_atomic('723',5,'1')
+        rows=repo.get_wheel_user_state('723')['prizes']
+        self.assertIn(small,[r['id'] for r in rows])
+        self.assertEqual(repo.spin_wheel_wallet_atomic('723')['reward_amount'],1000)
+        self.assertEqual(repo.get_user('723')['bot_balance'],11000)
+        repo.update_wheel_prize(big,weight=0)
+        repo.update_wheel_prize(small,weight=100)
+        self.assertEqual(repo.spin_wheel_wallet_atomic('723')['prize_type'],'item')
+        self.assertEqual(repo.get_user('723')['bot_balance'],11000)
+        self.assertTrue(repo.delete_wheel_prize(small))
+        default=rows[0]['id']
+        repo.delete_wheel_prize(default)
+        cb.DB.create_tables()
+        self.assertFalse({small,default} & {r['id'] for r in repo.list_wheel_prizes()})
+        self.assertFalse(repo.spin_wheel_wallet_atomic('723')['ok'])
+        self.assertEqual(repo.get_wheel_user_state('723')['current_spins'],3)
+        repo.create_wheel_prize('charge_percent',10,100,'10%','1')
+        self.assertTrue(repo.spin_wheel_wallet_atomic('723')['ok'])
+        with patch.object(repo,'calculate_game_bonus_for_deposit',return_value=0):
+            row=repo.reserve_game_deposit_atomic('723',1000,'75')
+            self.assertEqual(row['total_to_game'],1100)
+            repo.revert_game_transaction(row['tx_id'])
+            self.assertEqual(repo.get_user('723')['wheel_charge_pct'],10)
+            row=repo.reserve_game_deposit_atomic('723',1000,'75')
+            repo.confirm_reserved_game_deposit(row['tx_id'],1100)
+            self.assertEqual(repo.get_user('723')['wheel_charge_pct'],0)
+
+    def test_close(self):
+        day=date(2026,12,27)
+        end=cb.cutoff(day)
+        with cb.tx() as c:
+            for kind,amt,minutes,before in [('deposit_bot',5000,-2,None),('deposit_to_game',5000,-1,100),('withdraw_from_game',1000,-.5,1100),('deposit_to_game',9000,0,100)]:
+                c.execute("""INSERT INTO transactions(user_telegram_id,type,amount,status,created_at,cb_before,cb_player)
+                             VALUES ('723',%s,%s,'completed',%s,%s,'75')""",(kind,amt,end+timedelta(minutes=minutes),before))
+        _,prefs,rows=cb.claim(end)
+        self.assertEqual(len(rows),1)
+        self.assertIsNone(cb.claim(end))
+        cb.save_read(day,'723','75',Decimal(9100),end+timedelta(seconds=30))
+        for _ in range(2):
+            cb.calculate(day,prefs)
+            cb.pay('daily',day)
+        self.assertEqual(repo.get_user('723')['bot_balance'],10200)
+        self.assertEqual(cb.history()['weekly'],(1,200))
+        self.assertEqual(cb.pay('weekly',expected=(1,200)),(1,200))
+        self.assertEqual(cb.pay('weekly'),(0,0))
+        self.assertTrue(cb.finish(day,prefs))
+        self.assertIsNone(cb.finish(day,prefs))
+        self.assertEqual(len(cb.batch()),3)
+        self.assertEqual(cb.batch(),[])
+        self.assertEqual(repo.get_user('723')['bot_balance'],10400)
+
+
+        self.assertEqual(len(cb.archive(True,0)),2)
+        self.assertEqual(cb.weekly_card('723')['expected_cashback'],200)
+        self.assertEqual(cb.recalculate('daily'),(0,0))
+        self.assertEqual(repo.get_cashback_stats()['total_paid'],200)
+
+    def test_incomplete_resume_and_manual(self):
+        day=date(2026,12,28)
+        end=cb.cutoff(day)
+        cb.config('auto',False)
+        with cb.tx() as c:
+            c.execute("UPDATE users SET game_balance=10000 WHERE telegram_id='723'")
+            c.execute("INSERT INTO jude_cb_reads VALUES (%s,'723','75',10000,%s)",(day-timedelta(days=1),end-timedelta(days=1)))
+        _,prefs,rows=cb.claim(end)
+        self.assertFalse(prefs['auto'])
+        self.assertIn('5',cb.finish(day,prefs,now=end))
+        _,_,rows=cb.claim(end+timedelta(minutes=6))
+        self.assertEqual(len(rows),1)
+        cb.save_read(day,'723','75',Decimal(5000),end+timedelta(minutes=6))
+        self.assertEqual(cb.calculate(day,prefs),(1,250))
+        self.assertEqual(repo.get_user('723')['bot_balance'],10000)
+        self.assertIsNone(cb.pay('daily',expected=(2,500)))
+        self.assertEqual(cb.pay('daily',expected=(1,250)),(1,250))
+        self.assertEqual(repo.get_user('723')['bot_balance'],10250)
+        self.assertTrue(cb.finish(day,prefs))
+
+    def test_deposit_instant_and_item(self):
+        repo.gift_wheel_spins_atomic('723',2,'1')
+        pid=repo.create_wheel_prize('bonus_percent',7,100,'bonus','1')
+        self.assertTrue(repo.spin_wheel_wallet_atomic('723')['ok'])
+        self.assertEqual(repo.get_user('723')['wheel_bonus_percent'],7)
+        repo.update_wheel_prize(pid,label='')
+        repo.create_wheel_prize('bot_balance_percent',10,100,'instant','1')
+        self.assertEqual(repo.spin_wheel_wallet_atomic('723')['reward_amount'],1000)
+        self.assertEqual(repo.get_user('723')['bot_balance'],11000)
+
+
+class TelegramTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_card(self):
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace
+        from telegram_bot.handlers import start
+        from ichancy_api.client import ichancy_api_client
+        user=dict(telegram_id='723',player_id='75',ichancy_username='u&u',ichancy_password='a<b',bot_balance=900)
+        message=SimpleNamespace(chat=SimpleNamespace(type='group',id=-100),answer=AsyncMock())
+        with patch.object(start.repo,'get_user',return_value=user),patch.object(start,'get_user_menu_keyboard',return_value=None),patch.object(ichancy_api_client,'get_player_balance',new=AsyncMock(return_value=111)):
+            await start.show_main_menu(message,723)
+            message.answer.assert_not_awaited()
+            message.chat.type='private'
+            message.chat.id=723
+            await start.show_main_menu(message,723)
+            text=message.answer.await_args.args[0]
+            self.assertIn('a&lt;b',text)
+            self.assertIn('u&amp;u',text)
+            self.assertIn('111',text)
+            self.assertIn('900',text)
+            self.assertEqual(len(text.splitlines())-text.splitlines().count(''),5)
+
+    async def test_wizard(self):
+        from unittest.mock import AsyncMock
+        from types import SimpleNamespace
+        from aiogram.fsm.storage.memory import MemoryStorage
+        from aiogram.fsm.storage.base import StorageKey
+        from aiogram.fsm.context import FSMContext
+        from telegram_bot.handlers import admin
+        state=FSMContext(MemoryStorage(),StorageKey(bot_id=10,chat_id=1,user_id=1))
+        who=SimpleNamespace(id=1)
+        m=SimpleNamespace(from_user=who,text='Phone',answer=AsyncMock(),edit_text=AsyncMock())
+        c=SimpleNamespace(from_user=who,message=m,answer=AsyncMock(),data='adm_wheel_type_item')
+        with patch.object(admin,'is_admin_user',return_value=True),patch.object(admin.repo,'create_wheel_prize',return_value=123) as create:
+            await admin.adm_wheel_add_callback(c,state)
+            await admin.process_wheel_prize_label(m,state)
+            await admin.adm_wheel_type_callback(c,state)
+            m.text='0'
+            await admin.process_wheel_prize_weight(m,state)
+            create.assert_called_once_with('item',0,0.0,'Phone',1)

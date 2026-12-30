@@ -257,76 +257,29 @@ async def send_log_message(bot, text, parse_mode="HTML"):
 # ================================================================
 async def show_main_menu(message: Message, user_id, edit: bool = False, user_record=None):
     """تعرض بطاقة الحساب الحية والقائمة الرئيسية الكاملة."""
-    if user_record is None:
-        user, history_rows = await asyncio.gather(
-            asyncio.to_thread(repo.get_user, str(user_id)),
-            asyncio.to_thread(repo.get_user_transactions_history, str(user_id), 1),
-        )
-    else:
-        user = user_record
+    if message.chat.type != "private" or str(message.chat.id) != str(user_id):
+        return
+    user = await asyncio.to_thread(repo.get_user, str(user_id)) or {}
+    if str(user.get('telegram_id')) != str(user_id):
+        return
+    def safe(field):
+        return html.escape(str(user.get(field) or "—"))
+    game = "—"
+    if user.get("player_id"):
+        from ichancy_api.client import ichancy_api_client
         try:
-            history_rows = await asyncio.to_thread(repo.get_user_transactions_history, str(user_id), 1)
-        except Exception as exc:
-            logger.warning("Could not load last operation for welcome card: %s", exc)
-            history_rows = []
-    bot_balance = int(user['bot_balance']) if user and user.get('bot_balance') is not None else 0
-    # game_balance is already returned in the users row; avoid a second get_user query.
-    game_balance = int(user.get('game_balance') or 0) if user else 0
-    telegram_username = str((user or {}).get('telegram_username') or '').strip()
-    ichancy_username = str((user or {}).get('ichancy_username') or '').strip()
-    player_id = str((user or {}).get('player_id') or '').strip()
-    last = history_rows[0] if history_rows else None
-
-    type_labels = {
-        'deposit_bot': 'شحن رصيد البوت',
-        'withdraw_bot': 'سحب من رصيد البوت',
-        'deposit_game': 'شحن حساب iChancy',
-        'game_deposit': 'شحن حساب iChancy',
-        'withdraw_game': 'سحب من حساب iChancy',
-        'game_withdraw': 'سحب من حساب iChancy',
-        'gift_send': 'إهداء رصيد',
-        'gift_redeem': 'استرداد كود هدية',
-    }
-    status_labels = {'approved': 'مكتملة', 'pending': 'قيد المعالجة', 'rejected': 'مرفوضة', 'failed': 'فشلت'}
-    if last:
-        operation_name = type_labels.get(str(last.get('type') or ''), str(last.get('type') or 'عملية'))
-        operation_status = status_labels.get(str(last.get('status') or '').lower(), str(last.get('status') or 'غير معروف'))
-        operation_amount = last.get('converted_amount_syp') or last.get('amount') or 0
-        operation_date = last.get('created_at')
-        operation_date = operation_date.strftime('%Y-%m-%d %H:%M') if hasattr(operation_date, 'strftime') else ''
-        last_operation = f"{operation_name} — {int(operation_amount):,} ل.س — {operation_status}"
-        if operation_date:
-            last_operation += f" — {operation_date}"
-    else:
-        last_operation = "لا توجد عمليات مسجلة حتى الآن"
-
-    account_line = html.escape(f"@{telegram_username}" if telegram_username else "بدون اسم مستخدم")
-    ichancy_line = html.escape(ichancy_username if ichancy_username else "غير مربوط")
-    player_line = html.escape(player_id if player_id else "غير متوفر")
-
-    # نستخدم إيموجيات Unicode واضحة دائماً كي لا تختفي البطاقة عند رفض Telegram
-    # لوسوم الإيموجيات المخصصة.
+            live = await asyncio.wait_for(ichancy_api_client.get_player_balance(user["player_id"]), timeout=6)
+            if live is None or isinstance(live,bool) or float(live)<0:
+                raise ValueError
+            game = f"{float(live):,.2f} ل.س"
+        except Exception:
+            game = f"{int(user['game_balance']):,} ل.س (آخر قراءة)" if user.get('game_balance') is not None else "تعذّرت القراءة"
     text = (
-        "✨ <b>أهلاً بك في Jude Robert</b>\n"
-        "\n"
-        "حسابك وخدماتك في مكان واحد — اختر ما تحتاجه من القائمة أدناه.\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "💰 <b>الأرصدة</b>\n"
-        "<blockquote>"
-        f"💎 رصيد البوت: <code>{bot_balance:,} ل.س جديدة</code>\n"
-        f"🎮 رصيد iChancy: <code>{game_balance:,} ل.س جديدة</code>"
-        "</blockquote>\n"
-        "👤 <b>الحساب</b>\n"
-        "<blockquote>"
-        f"🆔 Telegram ID: <code>{html.escape(str(user_id))}</code>\n"
-        f"👤 حسابك: {account_line}\n"
-        f"🔗 اسم حساب iChancy: <code>{ichancy_line}</code>\n"
-        f"🪪 iChancy ID: <code>{player_line}</code>"
-        "</blockquote>\n"
-        "🕘 <b>آخر نشاط</b>\n"
-        f"<blockquote>{html.escape(last_operation)}</blockquote>\n"
-        "👇 <i>اختر الخدمة التي تريدها من الأزرار بالأسفل</i>\n"
-        "━━━━━━━━━━━━━━━━━━"
+        f"🎮 حساب iChancy: <code>{safe('ichancy_username')}</code>\n"
+        f"🔐 كلمة المرور: <tg-spoiler>{safe('ichancy_password')}</tg-spoiler>\n"
+        f"🆔 ID اللاعب: <code>{safe('player_id')}</code>\n\n"
+        f"👛 رصيد البوت: <code>{int(user.get('bot_balance') or 0):,} ل.س</code>\n"
+        f"💰 رصيد المنصة: <code>{game}</code>"
     )
 
     keyboard = get_user_menu_keyboard(user_id)

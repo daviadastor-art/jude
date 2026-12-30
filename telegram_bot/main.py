@@ -1026,6 +1026,9 @@ async def button_link_cache_refresh_task():
         await asyncio.sleep(300)
 
 
+cashback_tasks = []
+
+
 async def on_startup(dispatcher: Dispatcher, bot: Bot):
     """تهيئة البوت عند بدء التشغيل."""
     global watchdog_task, ensure_webhook_task, daily_report_task, leaderboard_task, button_link_cache_task, backup_task, usd_rate_auto_task, routers_registered
@@ -1060,6 +1063,10 @@ async def on_startup(dispatcher: Dispatcher, bot: Bot):
         from telegram_bot.handlers import chat_replies
         dispatcher.include_router(chat_replies.router)
         routers_registered = True
+
+    from telegram_bot import jude_cashback
+    if not cashback_tasks:
+        cashback_tasks.extend([asyncio.create_task(jude_cashback.schedule(bot)),asyncio.create_task(jude_cashback.deliver(bot))])
 
     commands = [
         BotCommand(command="start", description="🏡 القائمة الرئيسية"),
@@ -1104,12 +1111,13 @@ async def on_shutdown(dispatcher: Dispatcher, bot: Bot):
     """تنظيف الموارد عند إيقاف البوت."""
     logger.info("⛔ Shutting down...")
 
-    for task in [watchdog_task, ensure_webhook_task, daily_report_task, leaderboard_task, button_link_cache_task, backup_task, usd_rate_auto_task]:
+    for task in [*cashback_tasks, watchdog_task, ensure_webhook_task, daily_report_task, leaderboard_task, button_link_cache_task, backup_task, usd_rate_auto_task]:
         if task and not task.done():
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
 
+    cashback_tasks.clear()
     # Do not delete the webhook during shutdown. During a rolling Render
     # deploy, the old instance can shut down after the new instance has
     # registered the same webhook and would otherwise remove the new instance's
@@ -3347,23 +3355,10 @@ def _collect_user_me_payload_sync(telegram_id, bot_username):
 
     cashback_info = {}
     try:
-        cb_settings = repo.get_cashback_settings()
-        feat_settings['cashback_enabled'] = cb_settings.get('cashback_enabled', True)
-        feat_settings['cashback_pct'] = cb_settings.get('cashback_pct', 5)
-        feat_settings['cashback_min_loss'] = cb_settings.get('cashback_min_loss', 50000)
-        activity = repo.get_user_weekly_game_activity(telegram_id)
-        already_paid = repo.has_cashback_this_week(telegram_id)
-        expected = int(activity['net_loss'] * cb_settings.get('cashback_pct', 5) / 100.0)
-        cashback_info = {
-            'enabled': cb_settings.get('cashback_enabled', True),
-            'pct': cb_settings.get('cashback_pct', 5),
-            'min_loss': cb_settings.get('cashback_min_loss', 50000),
-            'week_deposited': activity['deposited'],
-            'week_withdrawn': activity['withdrawn'],
-            'week_net_loss': activity['net_loss'],
-            'expected_cashback': expected,
-            'already_paid': already_paid,
-        }
+        from database.jude_cashback import weekly_card
+        cashback_info = weekly_card(telegram_id)
+        feat_settings.update(cashback_enabled=cashback_info['enabled'],cashback_pct=cashback_info['pct'],
+                             cashback_min_loss=cashback_info['minimum'])
     except Exception as e:
         logger.warning(f"user_me cashback error: {e}")
 
@@ -3444,6 +3439,9 @@ async def user_buy_wheel_spin_handler(request):
         return web.json_response({'error': 'غير مصرّح'}, status=403)
     try:
         result = await asyncio.to_thread(repo.buy_wheel_spin_atomic, telegram_id)
+        if result.get('ok'):
+            from telegram_bot.game_logs import wheel_event
+            await wheel_event(request.app['bot'],telegram_id,result)
         if not result.get('ok'):
             messages = {
                 'insufficient_balance': 'رصيدك غير كافٍ. سعر اللفة 250 ل.س جديدة.',
@@ -3464,6 +3462,9 @@ async def user_wallet_spin_handler(request):
         return web.json_response({'error': 'غير مصرّح'}, status=403)
     try:
         result = await asyncio.to_thread(repo.spin_wheel_wallet_atomic, telegram_id)
+        if result.get('ok'):
+            from telegram_bot.game_logs import wheel_event
+            await wheel_event(request.app['bot'],telegram_id,result)
         if not result.get('ok'):
             messages = {'no_spins': 'لا توجد لفات حالياً. احصل على لفة من إيداع مؤهل أو اشترِ لفة.',
                         'deposit_required': 'تُفتح العجلة بعد أن يتجاوز مجموع إيداعاتك المؤكدة 500 ل.س.',
@@ -3660,6 +3661,9 @@ async def user_spin_wheel_handler(request):
         # اللفات الجديدة، ولا يعود الإيداع الواحد يمنح لفة مستقلة.
         if payload.get('deposit_tx_id'):
             result = await asyncio.to_thread(repo.spin_wheel_wallet_atomic, telegram_id)
+            if result.get('ok'):
+                from telegram_bot.game_logs import wheel_event
+                await wheel_event(request.app['bot'],telegram_id,result)
             if not result.get('ok'):
                 message = ('تُفتح العجلة بعد أن يتجاوز مجموع إيداعاتك المؤكدة 500 ل.س.'
                            if result.get('reason') == 'deposit_required'
@@ -3814,6 +3818,14 @@ async def admin_features_post_handler(request):
         return str(val).lower() in ('1', 'true', 'yes', 'on')
         
     try:
+        if action == 'update_cashback':
+            try:
+                pct=float(payload['cashback_pct']) if 'cashback_pct' in payload else None
+                minimum=int(payload['cashback_min_loss']) if 'cashback_min_loss' in payload else None
+                await asyncio.to_thread(repo.update_cashback_settings,parse_bool(payload.get('cashback_enabled')),pct,minimum)
+            except (TypeError,ValueError,OverflowError):
+                return web.json_response({'error':'راجع النسبة والحد الأدنى'},status=400)
+            return web.json_response({'ok':True})
         if action == 'update_features':
             # 🌟 (Update 14 Fix) تحويل القيم النصية لـ boolean بشكل صحيح
             checkin_enabled = parse_bool(payload.get('checkin_enabled'))
@@ -3884,14 +3896,6 @@ async def admin_features_post_handler(request):
             prize = next((p for p in current_prizes if int(p.get('id') or 0) == prize_id), None)
             if not prize:
                 return web.json_response({'error': 'الجائزة غير موجودة'}, status=404)
-            if prize.get('is_active'):
-                remaining_weight = sum(
-                    max(0.0, float(p.get('weight') or 0))
-                    for p in current_prizes
-                    if p.get('is_active') and int(p.get('id') or 0) != prize_id
-                )
-                if remaining_weight <= 0:
-                    return web.json_response({'error': 'لا يمكن حذف آخر جائزة مفعّلة بوزن موجب؛ عدّلها أو أضف جائزة أخرى أولاً'}, status=400)
             ok = await asyncio.to_thread(repo.delete_wheel_prize, prize_id)
             return web.json_response({'ok': bool(ok)})
 
@@ -3910,16 +3914,6 @@ async def admin_features_post_handler(request):
             current_prize = next((p for p in current_prizes if int(p.get('id') or 0) == prize_id), None)
             if not current_prize:
                 return web.json_response({'error': 'الجائزة غير موجودة'}, status=404)
-            effective_weight = float(current_prize.get('weight') or 0) if weight is None else weight
-            effective_active = bool(current_prize.get('is_active')) if active is None else active
-            total_weight = sum(
-                effective_weight if int(p.get('id') or 0) == prize_id and effective_active
-                else float(p.get('weight') or 0) if p.get('is_active') and int(p.get('id') or 0) != prize_id
-                else 0.0
-                for p in current_prizes
-            )
-            if total_weight <= 0:
-                return web.json_response({'error': 'يجب إبقاء جائزة واحدة مفعّلة على الأقل بوزن أكبر من صفر'}, status=400)
             ok = await asyncio.to_thread(repo.update_wheel_prize, prize_id, payload.get('label'), value, weight, active)
             return web.json_response({'ok': bool(ok)})
 

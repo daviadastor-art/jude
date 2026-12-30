@@ -13,10 +13,11 @@ class JudeFlows(unittest.IsolatedAsyncioTestCase):
     def test_keyboard_and_shortcuts(self):
         with patch.object(repo, "get_button_link", return_value="https://example.com"):
             rows = get_main_menu_keyboard().inline_keyboard
-        self.assertEqual([len(row) for row in rows], [1, 2, 2, 1, 1, 2, 2, 1, 2])
+        self.assertEqual([len(row) for row in rows], [1, 2, 2, 1, 2, 2, 2, 1, 2])
         self.assertEqual(rows[0][0].text, "مساعد Jude")
         self.assertEqual(rows[7][0].url, "https://t.me/juderobert")
         self.assertEqual(rows[4][0].text, "JudeSpin")
+        self.assertEqual(rows[4][1].callback_data, "jcb_me")
         self.assertEqual([b.style for b in rows[1]], ["danger", "success"])
         follow = get_deposit_followup_keyboard().inline_keyboard
         self.assertEqual([r[0].style for r in follow], ["success", "danger"])

@@ -61,7 +61,7 @@ def get_main_menu_keyboard(is_admin=False):
             premium_button(text="شحن iChancy", callback_data="deposit_game_acc", style="success", icon_custom_emoji_id="5949437596621872513"),
         ],
         [premium_button(text="حساب iChancy", callback_data="ichancy_menu", style="primary", icon_custom_emoji_id="5949437596621872513")],
-        [premium_button(text="JudeSpin", callback_data="wheel_menu", icon_custom_emoji_id="5859717477860122503", style="success")],
+        [premium_button(text="JudeSpin", callback_data="wheel_menu", icon_custom_emoji_id="5859717477860122503", style="success"), premium_button(text="💎 التعويض",callback_data="jcb_me")],
         [
             premium_button(text="🧧 إهداء رصيد", callback_data="gift_send", style="success"),
             premium_button(text="🎟️ كود هدية", callback_data="gift_redeem", style="success"),

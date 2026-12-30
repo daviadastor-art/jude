@@ -225,6 +225,7 @@ class AdminStates(StatesGroup):
     wheel_prize_value = State()
     wheel_prize_weight = State()
     wheel_prize_label = State()
+    cb_setting = State()
     wheel_edit_prize_value = State()
     wheel_edit_prize_weight = State()
     wheel_gift_user_id = State()
@@ -281,6 +282,7 @@ def get_admin_dashboard_keyboard(refresh_callback="caesar_control_panel"):
     deposits_open = bool(gates.get('deposits_enabled', True) and gates.get('game_transfers_enabled', True))
     deposit_toggle_label = "⛔ إيقاف إيداعات البوت وiChancy" if deposits_open else "✅ تفعيل إيداعات البوت وiChancy"
     return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="💎 التعويض اليومي والأسبوعي", callback_data="adm_trigger_cashback")],
         [premium_button(text="🖌️ محرر الأزرار", url=f"{base_url}/button-editor")],
         [premium_button(text="📈 فتح لوحة التحكم المتقدمة", web_app=WebAppInfo(url=webapp_url))],
         [
@@ -518,8 +520,6 @@ async def caesar_control_panel(callback: CallbackQuery):
         s['today_tx'], s['approved_volume']
     )
     keyboard = get_admin_dashboard_keyboard(refresh_callback="caesar_control_panel")
-    # 🌟 إضافة زر توزيع الكاش باك الأسبوعي
-    keyboard.inline_keyboard.append([premium_button(text="💳 توزيع الكاش باك الأسبوعي", callback_data="adm_trigger_cashback")])
     await safe_edit_text(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
     await safe_answer_callback(callback)
 
@@ -572,21 +572,133 @@ async def adm_toggle_all_deposits_callback(callback: CallbackQuery):
     )
 
 
-@router.callback_query(F.data == "adm_trigger_cashback")
-async def adm_trigger_cashback_callback(callback: CallbackQuery):
-    if not await ensure_admin_callback(callback):
-        return
-    await safe_answer_callback(callback, "⏳ جارٍ توزيع الكاش باك على المستخدمين...", show_alert=True)
-    await callback.message.answer("💳 <b>بدأت عملية توزيع الكاش باك الأسبوعي...</b>\nسيتم إشعار المستخدمين المؤهلين تلقائياً.")
-    
-    result = await repo.process_all_weekly_cashbacks(bot=callback.bot)
-    
-    summary = (
-        f"✅ <b>اكتمل توزيع الكاش باك.</b>\n\n"
-        f"🧑‍🤝‍🧑 مستخدمون مؤهلون: <code>{result['processed']}</code>\n"
-        f"🪙 إجمالي المبالغ الموزعة: <code>{result['total_paid']:,} SYP</code>"
-    )
-    await callback.message.answer(summary, parse_mode="HTML")
+from database import jude_cashback as cbdb
+from telegram_bot import jude_cashback as cb
+
+
+def cb_btn(text,key):
+    return premium_button(text=text,callback_data='jcb:'+key)
+
+
+async def cb_panel(message,edit=True):
+    prefs=await asyncio.to_thread(cbdb.config)
+    waiting=await asyncio.to_thread(cbdb.history)
+    rows=[]
+    for a,b in [('enabled','auto'),('daily','weekly'),('d_pct','w_pct'),('d_min','w_min'),('d_max','w_max')]:
+        row=[]
+        for k in (a,b):
+            val=prefs[k]
+            shown=('✅' if val else '⛔') if isinstance(val,bool) else ('بلا حد' if k.endswith('max') and not val else str(val))
+            row.append(cb_btn(f"{cb.LABELS[k]} • {shown}",k))
+        rows.append(row)
+    rows.append([cb_btn("🧮 حساب اليومي","calc_daily"),cb_btn("🧮 حساب الأسبوعي","calc_weekly")])
+    rows.append([cb_btn("📒 سجل اللقطات","reads_0"),cb_btn("💸 سجل التوزيع","paid_0")])
+    rows.append([cb_btn("📆 "+cb.DAYS[prefs['day']],"day"),cb_btn("📸 معاينة الأرصدة","preview")])
+    lines=["💎 <b>إدارة التعويض</b>","تُقفل الدورة الساعة 11 مساءً بتوقيت دمشق. المعاينة لا تغيّرها.",
+           "الحد الأدنى هو مبلغ التعويض. السقف صفر يعني بلا حد.","الأسبوعي يتطلب إيداعاً مؤكداً خلال الأسبوع ويُصرف بموافقتك."]
+    for name,key in [('اليومي','daily'),('الأسبوعي','weekly')]:
+        n,total=waiting.get(key,(0,0))
+        lines.append(f"بانتظار صرف {name}: {n} مستخدم • {total:,} ل.س")
+        rows.append([cb_btn(f"توزيع {name}",'ask_'+key)])
+    rows.append([premium_button(text="↩️ لوحة الإدارة",callback_data="caesar_control_panel")])
+    keyboard=InlineKeyboardMarkup(inline_keyboard=rows)
+    if edit:
+        await safe_edit_text(message,'\n'.join(lines),reply_markup=keyboard)
+    else:
+        await message.answer('\n'.join(lines),reply_markup=keyboard,parse_mode="HTML")
+
+
+@router.callback_query((F.data=="adm_trigger_cashback") | F.data.startswith("jcb:"))
+async def adm_trigger_cashback_callback(callback: CallbackQuery,state: FSMContext):
+    if not await ensure_admin_callback(callback): return
+    confirmation=(await state.get_data()).get('cb_confirm')
+    await state.clear()
+    await safe_answer_callback(callback)
+    key=callback.data.split(':')[-1]
+    prefs=await asyncio.to_thread(cbdb.config)
+    if key in ('calc_daily','calc_weekly'):
+        result=await asyncio.to_thread(cbdb.recalculate,key.split('_')[1])
+        text="لا توجد دورة مغلقة مفعّلة." if result is None else f"إضافات جديدة من الدورة المغلقة: {result[0]} • {result[1]:,} ل.س"
+        await callback.message.answer(text)
+        return await cb_panel(callback.message)
+    if key.startswith(('reads_','paid_')):
+        which,page=key.split('_')
+        offset=max(0,int(page))
+        rows=await asyncio.to_thread(cbdb.archive,which=='paid',offset)
+        lines=['💸 سجل التوزيع' if which=='paid' else '📒 سجل لقطات 23:00']
+        for r in rows[:8]:
+            lines.append(f"\n{r['day']} • {html.escape(str(r['ichancy_username'] or '—'))} • <code>{r['uid']}</code>")
+            if which=='paid':
+                lines.append(f"{cb.LABELS[r['program']]} • خسارة {r['loss']:,} • تعويض {r['amount']:,} ل.س")
+                d=r['detail']
+                if d:
+                    lines.append(f"بداية {d['opening']:,} • شحن {d['charged']:,} • سحب {d['withdrawn']:,} • نهاية {d['closing']:,}")
+            elif r['taken']:
+                lines.append(f"رصيد {r['balance']:,} • وقت القراءة {r['taken'].astimezone(cbdb.TZ):%m-%d %H:%M:%S}")
+            else:
+                lines.append('⚠️ لم تصل قراءة')
+        nav=[cb_btn("↩️ رجوع","menu")]
+        if offset:
+            nav.insert(0,cb_btn("السابق",f"{which}_{offset-8}"))
+        if len(rows)>8:
+            nav.append(cb_btn("التالي",f"{which}_{offset+8}"))
+        return await safe_edit_text(callback.message,'\n'.join(lines),reply_markup=InlineKeyboardMarkup(inline_keyboard=[nav]))
+    if key=='preview':
+        await callback.message.answer("📸 بدأت المعاينة، من دون حفظ الأرصدة.")
+        return await callback.message.answer(await cb.preview())
+    if key.startswith('grant_'):
+        kind=key[6:]
+        if not confirmation or confirmation[0]!=kind:
+            return await callback.message.answer("انتهت صلاحية التأكيد. أعد فتح التعويض.")
+        result=await asyncio.to_thread(cbdb.pay,kind,expected=confirmation[1:])
+        if result is None:
+            return await callback.message.answer("تغيّر المجموع، راجع الاستحقاقات ثم أكّد مجدداً.")
+        body=f"✅ توزيع {cb.LABELS[kind]} • {result[0]} مستحق • {result[1]:,} ل.س"
+        cb.mail_ready.set()
+        await cb.report(callback.bot,body)
+        await callback.message.answer(body)
+    if key.startswith('ask_'):
+        action,kind=key.split('_',1)
+        if kind not in ('daily','weekly'): return
+        name=cb.LABELS[kind]
+        if action=='ask':
+            n,total=(await asyncio.to_thread(cbdb.history)).get(kind,(0,0))
+            if not n:
+                return await callback.message.answer("لا توجد تعويضات معلّقة.")
+            await state.update_data(cb_confirm=(kind,n,int(total)))
+            return await safe_edit_text(callback.message,f"تأكيد صرف {name} لـ {n} مستخدم بمجموع {total:,} ل.س؟",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[cb_btn('تأكيد','grant_'+kind),cb_btn('رجوع','menu')]]))
+    if key=='day':
+        return await safe_edit_text(callback.message,"اختر يوم احتساب الأسبوعي.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[cb_btn(name,'weekday_'+str(i))] for i,name in enumerate(cb.DAYS)]))
+    if key.startswith('weekday_') and key[-1] in '0123456':
+        await asyncio.to_thread(cbdb.config,'day',int(key[-1]))
+    elif key in cbdb.DEFAULT:
+        if isinstance(prefs[key],bool):
+            await asyncio.to_thread(cbdb.config,key,not prefs[key])
+        else:
+            await state.set_state(AdminStates.cb_setting)
+            await state.update_data(cb_field=key)
+            return await safe_edit_text(callback.message,"أرسل "+cb.LABELS[key]+(" من 0 إلى 100." if key.endswith("pct") else " بالليرة كعدد صحيح."),reply_markup=InlineKeyboardMarkup(inline_keyboard=[[cb_btn("إلغاء","menu")]]))
+    await cb_panel(callback.message)
+
+
+@router.message(AdminStates.cb_setting)
+async def change_cashback(message: Message,state: FSMContext):
+    if not await ensure_admin_message(message,state): return
+    key=(await state.get_data())['cb_field']
+    try:
+        number=Decimal((message.text or '').strip().rstrip('%٪').replace(',','.'))
+        if not number.is_finite() or not 0<=number<=10**12: raise ValueError
+        if key.endswith('pct'):
+            if number>100 or number.as_tuple().exponent < -2: raise ValueError
+            value=float(number)
+        else:
+            if number!=int(number): raise ValueError
+            value=int(number)
+    except (ValueError,InvalidOperation):
+        return await message.answer("القيمة غير صالحة. أعد إرسال الرقم.")
+    await asyncio.to_thread(cbdb.config,key,value)
+    await state.clear()
+    await cb_panel(message,False)
 
 
 @router.callback_query(F.data == "adm_sync_liquidity")
@@ -3422,9 +3534,11 @@ async def adm_referrals_disable_callback(callback: CallbackQuery):
 # ================================================================
 
 WHEEL_PRIZE_TYPES = {
-    'cash': '💰 رصيد فوري', 'bonus_percent': '🧧 بونص على الشحن %',
-    'free_spin': '🎟️ لفات مجانية', 'retry': '🔁 إعادة محاولة',
-    'luck': '🍀 حظ أوفر %', 'nothing': '🙂 حظ أوفر بالمرة القادمة',
+    'item': '🎁 جائزة عينية', 'cash': '💰 مبلغ نقدي',
+    'bonus_percent': '🧧 بونص إيداع البوت', 'charge_percent': '🎮 بونص شحن iChancy',
+    'bot_balance_percent': '⚡ بونص فوري من الرصيد', 'free_spin': '🎟️ لفات مجانية',
+    'loss_cashback': '💎 استرداد خسارة لمرة واحدة', 'code': '🎫 كود نقدي',
+    'retry': '🔁 إعادة محاولة', 'luck': '🍀 زيادة الحظ', 'nothing': 'حظ أوفر',
 }
 
 
@@ -3461,77 +3575,118 @@ async def adm_wheel_menu_callback(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "adm_wheel_add")
 async def adm_wheel_add_callback(callback: CallbackQuery, state: FSMContext):
     if not await ensure_admin_callback(callback): return
-    rows = [[premium_button(text=label, callback_data=f"adm_wheel_type_{key}")] for key, label in WHEEL_PRIZE_TYPES.items()]
-    rows.append([premium_button(text="↩️ رجوع", callback_data="adm_wheel_menu")])
-    await safe_edit_text(callback.message, "➕ <b>اختر نوع الهدية</b>\n\nحدّد قيمة الهدية واحتمال ظهورها؛ تُحفظ فوراً.", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+    await state.clear()
+    await state.set_state(AdminStates.wheel_prize_label)
+    await safe_edit_text(callback.message, "شو اسم الجائزة اللي بدك يظهر عالعجلة؟\nمثال: آيفون 17", reply_markup=wheel_admin_keyboard())
     await safe_answer_callback(callback)
+
+
+@router.message(AdminStates.wheel_prize_label)
+async def process_wheel_prize_label(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state): return
+    label = (message.text or '').strip()
+    if not 1 <= len(label) <= 80:
+        return await message.answer("اكتب اسماً من حرف إلى 80 حرفاً.")
+    data = await state.get_data()
+    if data.get('rename'):
+        ok = await asyncio.to_thread(repo.update_wheel_prize, data['rename'], label=label)
+        await state.clear()
+        return await message.answer("✅ تم تغيير الاسم." if ok else "تعذّر تغيير الاسم.", reply_markup=wheel_admin_keyboard())
+    await state.update_data(label=label)
+    buttons = [premium_button(text=v, callback_data='adm_wheel_type_'+k) for k,v in WHEEL_PRIZE_TYPES.items()]
+    rows = [buttons[i:i+2] for i in range(0,len(buttons),2)]
+    rows.append([premium_button(text='إلغاء', callback_data='adm_wheel_menu')])
+    await message.answer("شو نوع الجائزة؟",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+WEIGHT_ASK = "شو نسبة الفوز؟ أرسل رقماً من 0 إلى 100.\n0 بتظهر الجائزة بدون ما تربح. لمطابقة النسب خلي مجموعها 100."
 
 
 @router.callback_query(F.data.startswith("adm_wheel_type_"))
 async def adm_wheel_type_callback(callback: CallbackQuery, state: FSMContext):
     if not await ensure_admin_callback(callback): return
-    prize_type = callback.data.replace("adm_wheel_type_", "")
-    if prize_type not in WHEEL_PRIZE_TYPES: return
-    await state.update_data(wheel_prize_type=prize_type)
-    hint = "أرسل القيمة: مبلغ بالليرة" if prize_type == 'cash' else "أرسل القيمة: نسبة مئوية" if prize_type in ('bonus_percent', 'luck') else "أرسل عدد اللفات (مثال: 1)" if prize_type in ('free_spin', 'retry') else "أرسل 0"
-    await safe_edit_text(callback.message, f"{WHEEL_PRIZE_TYPES[prize_type]}\n\n{hint}:", parse_mode="HTML")
-    await state.set_state(AdminStates.wheel_prize_value)
+    kind = callback.data.removeprefix('adm_wheel_type_')
+    if kind not in WHEEL_PRIZE_TYPES or not (await state.get_data()).get('label'):
+        return await safe_answer_callback(callback, "ابدأ من إضافة جائزة.")
+    await state.update_data(kind=kind, value=0)
+    if kind in ('item','nothing'):
+        await state.set_state(AdminStates.wheel_prize_weight)
+        prompt = WEIGHT_ASK
+    else:
+        await state.set_state(AdminStates.wheel_prize_value)
+        prompt = ("كم المبلغ بالليرة؟" if kind in ('cash','code') else "كم لفّة؟" if kind in ('free_spin','retry') else "كم النسبة المئوية؟ مثال 5")
+    await safe_edit_text(callback.message, WHEEL_PRIZE_TYPES[kind]+'\n'+prompt,reply_markup=wheel_admin_keyboard())
     await safe_answer_callback(callback)
 
 
 @router.message(AdminStates.wheel_prize_value)
 async def process_wheel_prize_value(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state): return
+    kind = (await state.get_data())['kind']
+    limit = 999999999999 if kind in ('cash','code') else 100
     try:
-        value = float((message.text or '').strip().replace(',', '.'))
-        if value < 0: raise ValueError
+        value = int((message.text or '').strip().rstrip('%٪'))
+        if not 1 <= value <= limit: raise ValueError
     except ValueError:
-        await message.answer("⚠️ <b>القيمة غير صحيحة</b>\n\nأرسل قيمة رقمية صحيحة ثم أعد المحاولة."); return
-    await state.update_data(wheel_prize_value=value)
-    await message.answer("📈 <b>وزن ظهور الهدية</b>\n\n"
-        "أرسل قيمة رقمية موجبة.\n"
-        "مثال: <code>10</code>\n"
-        "كلما زاد الوزن، زادت فرصة ظهور الهدية.", parse_mode="HTML")
+        return await message.answer(f"أرسل رقماً صحيحاً من 1 إلى {limit}.")
+    await state.update_data(value=value)
     await state.set_state(AdminStates.wheel_prize_weight)
+    await message.answer(WEIGHT_ASK,reply_markup=wheel_admin_keyboard())
 
 
 @router.message(AdminStates.wheel_prize_weight)
 async def process_wheel_prize_weight(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state): return
     try:
-        weight = float((message.text or '').strip().replace(',', '.'))
-        if weight <= 0: raise ValueError
-    except ValueError:
-        await message.answer("⚠️ <b>الوزن غير صالح</b>\n\nأدخل وزناً أكبر من صفر ثم أعد المحاولة."); return
-    await state.update_data(wheel_prize_weight=weight)
-    await message.answer("🏷️ أدخل اسم الهدية كما سيظهر للمستخدم. مثال: <code>رصيد فوري 1000</code>", parse_mode="HTML")
-    await state.set_state(AdminStates.wheel_prize_label)
-
-
-@router.message(AdminStates.wheel_prize_label)
-async def process_wheel_prize_label(message: Message, state: FSMContext):
-    if not await ensure_admin_message(message, state): return
-    data = await state.get_data(); label = (message.text or '').strip()[:180]
-    prize_id = await asyncio.to_thread(repo.create_wheel_prize, data['wheel_prize_type'], data['wheel_prize_value'], data['wheel_prize_weight'], label or WHEEL_PRIZE_TYPES[data['wheel_prize_type']], message.from_user.id)
+        weight = Decimal((message.text or '').strip().rstrip('%٪').replace(',','.'))
+        if not weight.is_finite() or not 0 <= weight <= 100 or weight.as_tuple().exponent < -4:
+            raise ValueError
+    except (ValueError,InvalidOperation):
+        return await message.answer(WEIGHT_ASK)
+    data = await state.get_data()
+    pid = await asyncio.to_thread(repo.create_wheel_prize,data['kind'],data['value'],float(weight),data['label'],message.from_user.id)
     await state.clear()
-    if not prize_id:
-        await message.answer("⛔ <b>تعذّر حفظ الجائزة</b>\n\nتحقق من البيانات ثم أعد المحاولة.", reply_markup=wheel_admin_keyboard()); return
-    await message.answer(f"✅ <b>تمت إضافة الهدية #{prize_id}</b>\n\n"
-        f"🏷️ الاسم: {html.escape(label)}\n"
-        "🎡 ستُدرج فوراً في العجلة.", reply_markup=wheel_admin_keyboard(), parse_mode="HTML")
+    await message.answer(f"✅ أُضيفت {html.escape(data['label'])} إلى العجلة." if pid else "تعذّر حفظ الجائزة.", reply_markup=wheel_admin_keyboard())
 
 
-@router.callback_query(F.data == "adm_wheel_prizes")
-async def adm_wheel_prizes_callback(callback: CallbackQuery):
+@router.callback_query(F.data.regexp(r"^wp:(name|remove|yes|enable):\d+$"))
+async def prize_action(callback: CallbackQuery,state: FSMContext):
+    if not await ensure_admin_callback(callback): return
+    _, action, pid = callback.data.split(':')
+    await state.clear()
+    if action=='name':
+        await state.update_data(rename=int(pid))
+        await state.set_state(AdminStates.wheel_prize_label)
+        await callback.message.answer("أرسل الاسم الجديد.",reply_markup=wheel_admin_keyboard())
+    elif action=='remove':
+        await callback.message.answer("تنحذف الجائزة من العجلة؟ الأرباح السابقة بتضل محفوظة.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            premium_button(text="تأكيد الحذف",callback_data='wp:yes:'+pid),premium_button(text="إلغاء",callback_data='adm_wheel_prizes')]]))
+    else:
+        if action=='yes':
+            await asyncio.to_thread(repo.delete_wheel_prize,int(pid))
+        else:
+            await asyncio.to_thread(repo.update_wheel_prize,int(pid),is_active=True)
+        return await adm_wheel_prizes_callback(callback)
+    await safe_answer_callback(callback)
+
+
+@router.callback_query((F.data == "adm_wheel_prizes") | F.data.regexp(r"^wp_page:\d+$"))
+async def adm_wheel_prizes_callback(callback: CallbackQuery, state: FSMContext = None):
+    if state: await state.clear()
     if not await ensure_admin_callback(callback): return
     prizes = await asyncio.to_thread(repo.list_wheel_prizes, True)
     text = "📋 <b>جوائز عجلة الحظ</b>\nالنسبة الفعلية تُحسب من مجموع أوزان الجوائز المفعّلة.\n\n"; rows = []
-    for p in prizes[:40]:
+    offset=int(callback.data.split(':')[1]) if callback.data.startswith('wp_page:') else 0
+    for p in prizes[offset:offset+8]:
         status = '✅' if p.get('is_active') else '⛔'
         actual_percent = _wheel_prize_actual_percent(p, prizes)
-        text += f"{status} <b>#{p['id']} {html.escape(p.get('label') or '')}</b> — {p.get('prize_type')} | قيمة: {p.get('prize_value')} | الوزن: {p.get('weight')} | الاحتمال الفعلي: {actual_percent:.2f}%\n"
-        rows.append([premium_button(text=f"✏️ تعديل القيمة/النسبة #{p['id']}", callback_data=f"adm_wheel_edit_{p['id']}")])
+        text += f"{status} <b>#{p['id']} {html.escape(str(p.get('label') or '')[:40])}</b> — {WHEEL_PRIZE_TYPES.get(p.get('prize_type'),'بونص أول شحن')} | قيمة: {p.get('prize_value')} | الوزن: {p.get('weight')} | الاحتمال الفعلي: {actual_percent:.2f}%\n"
+        rows.append([premium_button(text=f"✏️ {str(p['label'])[:30]} • {actual_percent:.2f}%", callback_data=f"adm_wheel_edit_{p['id']}")])
         if p.get('is_active'): rows.append([premium_button(text=f"⛔ تعطيل #{p['id']}", callback_data=f"adm_wheel_disable_{p['id']}")])
+    if offset:
+        rows.append([premium_button(text="السابق",callback_data=f"wp_page:{max(0,offset-8)}")])
+    if len(prizes)>offset+8:
+        rows.append([premium_button(text="التالي",callback_data=f"wp_page:{offset+8}")])
     rows.append([premium_button(text="↩️ رجوع", callback_data="adm_wheel_menu")])
     await safe_edit_text(callback.message, text[:3900], reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML"); await safe_answer_callback(callback)
 
@@ -3548,7 +3703,9 @@ async def adm_wheel_prize_edit_callback(callback: CallbackQuery, state: FSMConte
     actual_percent = _wheel_prize_actual_percent(prize, prizes)
     label = html.escape(str(prize.get('label') or ''))
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text="🪙 تعديل قيمة الجائزة", callback_data=f"adm_wheel_edit_value_{prize_id}")],
+        [premium_button(text="✏️ تعديل الاسم",callback_data=f"wp:name:{prize_id}"),premium_button(text="🗑 حذف الجائزة",callback_data=f"wp:remove:{prize_id}")],
+        *([[premium_button(text="تفعيل",callback_data=f"wp:enable:{prize_id}")]] if not prize['is_active'] else []),
+        *([[premium_button(text="🪙 تعديل قيمة الجائزة", callback_data=f"adm_wheel_edit_value_{prize_id}")]] if prize['prize_type'] not in ('item','nothing') else []),
         [premium_button(text="📈 تعديل الوزن/النسبة", callback_data=f"adm_wheel_edit_weight_{prize_id}")],
         [premium_button(text="↩️ رجوع للجوائز", callback_data="adm_wheel_prizes")],
     ])
@@ -3563,7 +3720,11 @@ async def adm_wheel_prize_edit_callback(callback: CallbackQuery, state: FSMConte
 async def adm_wheel_edit_value_callback(callback: CallbackQuery, state: FSMContext):
     if not await ensure_admin_callback(callback): return
     prize_id = int(callback.data.rsplit('_', 1)[-1])
-    await state.update_data(wheel_edit_prize_id=prize_id)
+    prizes = await asyncio.to_thread(repo.list_wheel_prizes,True)
+    current=next((p for p in prizes if p['id']==prize_id),None)
+    if not current or current['prize_type'] in ('item','nothing'):
+        return await safe_answer_callback(callback,"لا تحتاج هذه الجائزة إلى قيمة.")
+    await state.update_data(wheel_edit_prize_id=prize_id,editing_kind=current['prize_type'])
     await state.set_state(AdminStates.wheel_edit_prize_value)
     await safe_edit_text(callback.message, f"أرسل القيمة الجديدة للجائزة #{prize_id} كرقم غير سالب:")
     await safe_answer_callback(callback)
@@ -3574,10 +3735,12 @@ async def process_wheel_edit_prize_value(message: Message, state: FSMContext):
     if not await ensure_admin_message(message, state): return
     try:
         value = Decimal((message.text or '').strip().replace(',', '.'))
-        if not value.is_finite() or value < 0 or value > Decimal('9999999999999.99'):
+        kind=(await state.get_data()).get('editing_kind')
+        limit=999999999999 if kind in ('cash','code') else 100
+        if not value.is_finite() or value!=int(value) or not 1<=value<=limit:
             raise ValueError
     except (InvalidOperation, ValueError):
-        await message.answer("⚠️ أرسل قيمة رقمية غير سالبة ضمن الحد المسموح.")
+        await message.answer("⚠️ أرسل قيمة صحيحة موجبة. النسبة لا تتجاوز 100.")
         return
     data = await state.get_data()
     ok = await asyncio.to_thread(repo.update_wheel_prize, int(data['wheel_edit_prize_id']), prize_value=float(value))
@@ -3608,15 +3771,6 @@ async def process_wheel_edit_prize_weight(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     prize_id = int(data['wheel_edit_prize_id'])
-    prizes = await asyncio.to_thread(repo.list_wheel_prizes, True)
-    target = next((p for p in prizes if int(p.get('id') or 0) == prize_id), None)
-    remaining_weight = sum(
-        float(p.get('weight') or 0) if p.get('is_active') and int(p.get('id') or 0) != prize_id else 0.0
-        for p in prizes
-    )
-    if target and target.get('is_active') and remaining_weight + float(weight) <= 0:
-        await message.answer("⚠️ لا يمكن تصفير أوزان جميع الجوائز المفعّلة؛ اترك جائزة واحدة على الأقل بوزن أكبر من صفر.")
-        return
     ok = await asyncio.to_thread(repo.update_wheel_prize, prize_id, weight=float(weight))
     await state.clear()
     text = "✅ تم تحديث وزن الجائزة واحتمالها النسبي." if ok else "⛔ لم أتمكن من تحديث الجائزة."
@@ -5718,3 +5872,24 @@ async def adm_agent_proxy_save(message: Message, state: FSMContext):
     except Exception as exc:
         logger.exception("Failed to save runtime proxy")
         await message.answer(f"تعذر حفظ البروكسي. ({type(exc).__name__})")
+
+
+@router.callback_query(F.data.regexp(r"^jlog:\d+$"))
+async def game_log_history(callback: CallbackQuery):
+    if not await ensure_admin_callback(callback): return
+    await safe_answer_callback(callback)
+    uid=callback.data.split(':')[1]
+    user=await asyncio.to_thread(repo.get_user,uid) or {}
+    balance=await cb.balance(user['player_id']) if user.get('player_id') else None
+    live=f"{balance:,}" if balance is not None else "تعذّرت القراءة"
+    rows=await asyncio.to_thread(repo.DatabaseManager.execute_query,
+        """SELECT id,type,status,amount,created_at FROM transactions
+           WHERE user_telegram_id=%s AND type IN ('deposit_to_game','withdraw_from_game')
+           ORDER BY id DESC LIMIT 10""",(uid,),'all')
+    lines=[f"📒 سجل iChancy • <code>{html.escape(str(user.get('ichancy_username') or uid))}</code>",
+           f"💰 رصيد المنصة: {live} • رصيد البوت: {int(user.get('bot_balance') or 0):,} ل.س"]
+    for number,kind,status,amount,at in rows:
+        label='شحن' if kind=='deposit_to_game' else 'سحب'
+        state={'completed':'✅','approved':'✅','pending':'⏳','rejected':'❌','failed':'❌'}.get(status,html.escape(status))
+        lines.append(f"{state} #{number} • {label} {amount:,} • {at.astimezone(repo.SYRIA_TZ):%m-%d %H:%M}")
+    await callback.message.answer('\n'.join(lines),parse_mode='HTML')
