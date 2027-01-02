@@ -61,6 +61,26 @@ class RewardsTests(unittest.TestCase):
                 c.execute("UPDATE wheel_prizes SET weight=0")
             c.execute("UPDATE jude_cb_config SET installed='2026-01-01'")
 
+    def test_self_unlink_keeps_wallet_and_history(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from telegram_bot.handlers import start
+        repo.update_user_ichancy_details('723','example','test','example@example.org','75')
+        self.assertTrue(repo.create_gift('723',500,'KEEP')[0])
+        before = repo.get_user('723')
+        callback = SimpleNamespace(from_user=SimpleNamespace(id=723,username='example'),
+                                   bot=AsyncMock(),message=AsyncMock(),answer=AsyncMock())
+        with patch.object(start,'send_game_log_message',new=AsyncMock()) as log:
+            asyncio.run(start.delete_confirm_callback(callback,AsyncMock()))
+            asyncio.run(start.delete_confirm_callback(callback,AsyncMock()))
+            log.assert_awaited_once()
+        for key in ('ichancy_username','ichancy_password','ichancy_email','ichancy_created_at','player_id'):
+            before[key] = None
+        self.assertEqual(repo.get_user('723'),before)
+        self.assertTrue(repo.get_gift_by_code('KEEP'))
+        callback.message.edit_text.assert_awaited_once()
+
     def test_new_defaults(self):
         rows=repo.list_wheel_prizes()
         self.assertEqual([(r['label'],r['weight']) for r in rows],

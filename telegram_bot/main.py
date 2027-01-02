@@ -1077,7 +1077,7 @@ async def on_startup(dispatcher: Dispatcher, bot: Bot):
         BotCommand(command="start", description="🏡 القائمة الرئيسية"),
         BotCommand(command="cancel", description="⛔ إلغاء العملية الحالية"),
         BotCommand(command="home", description="↩️ العودة للقائمة الرئيسية"),
-        BotCommand(command="delete", description="🧹 حذف حسابي"),
+        BotCommand(command="delete", description="🧹 فكّ ربط حساب iChancy"),
     ]
     await bot.set_my_commands(commands, scope=BotCommandScopeDefault())
 

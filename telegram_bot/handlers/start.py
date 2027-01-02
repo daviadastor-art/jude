@@ -502,50 +502,51 @@ async def cmd_cancel(message: Message, state: FSMContext):
 
 @router.message(Command("delete"))
 async def cmd_delete(message: Message):
-    """حذف الحساب مع تأكيد."""
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        premium_button(text="🧹 نعم، احذف حسابي نهائياً", callback_data="delete_confirm"),
-        premium_button(text="⛔ إلغاء", callback_data="delete_cancel"),
-    ]])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="🧹 تأكيد فكّ ربط iChancy", callback_data="delete_confirm")],
+        [premium_button(text="⛔ إلغاء", callback_data="delete_cancel")],
+    ])
     await message.answer(
-        "⚠️ <b>تأكيد حذف الحساب</b>\n\n"
-        "حذف الحساب إجراء نهائي وما في إمكانية للتراجع.\n"
-        "• رح تنحذف كل بياناتك وأرصدتك ومعاملاتك.\n\n"
-        "👇 اختار إذا بدك تكمل أو تلغي:",
+        "⚠️ <b>فكّ ربط حساب iChancy</b>\n\n"
+        "رح تنحذف بيانات دخول حساب اللعبة من البوت فقط. حسابك على منصة iChancy بيضل موجود.\n"
+        "احفظ اسم الحساب وكلمة السر قبل ما تكمّل.\n\n"
+        "✅ رصيدك بالبوت ومكافآتك وسجل عملياتك بيضلّوا محفوظين.\n\n"
+        "بدك تفكّ الربط؟",
         reply_markup=keyboard,
         parse_mode="HTML"
     )
 
 
 @router.callback_query(F.data == "delete_confirm")
-async def delete_confirm_callback(callback: CallbackQuery):
+async def delete_confirm_callback(callback: CallbackQuery, state: FSMContext):
     telegram_id = str(callback.from_user.id)
-    deleted_user = await asyncio.to_thread(repo.get_user, telegram_id) or {}
-    await asyncio.to_thread(repo.delete_user_completely, telegram_id)
-    # 🌟 (Update 20 / Perf) إبطال كاش قبول الشروط فوراً حتى لا يمر حساب محذوف من الميدلوير
-    from telegram_bot.middlewares.terms_check import invalidate_terms_cache, invalidate_user_status_cache
-    invalidate_terms_cache(telegram_id)
-    invalidate_user_status_cache(telegram_id)
-    from telegram_bot.middlewares.captcha import clear_captcha
-    clear_captcha(telegram_id)
-    await send_game_log_message(
-        callback.bot,
-        "🧹 <b>حذف حساب المستخدم من البوت</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👤 تيليغرام: @{html.escape(str(callback.from_user.username or callback.from_user.first_name or '—'))}\n"
-        f"🔢 Telegram ID: <code>{telegram_id}</code>\n"
-        f"🎮 حساب iChancy المرتبط: <code>{html.escape(str(deleted_user.get('ichancy_username') or '—'))}</code>\n"
-        f"🕹️ Player ID: <code>{html.escape(str(deleted_user.get('player_id') or '—'))}</code>\n"
-        "📌 الإجراء: حُذفت بيانات المستخدم وأرصدته ومعاملاته من البوت.\n"
-        "ℹ️ هذا السجل لا يعني حذف الحساب من منصة iChancy."
-    )
+    try:
+        user = await asyncio.to_thread(repo.get_user, telegram_id) or {}
+        cleared = await asyncio.to_thread(repo.clear_ichancy_account_user_ids, [telegram_id])
+    except Exception:
+        logger.exception("Could not unlink iChancy for user %s", telegram_id)
+        await callback.answer("تعذّر فكّ الربط. جرّب مرة تانية.", show_alert=True)
+        return
+    if not cleared:
+        await callback.answer("ما في حساب iChancy مرتبط حالياً.", show_alert=True)
+        return
+    await state.clear()
+    await callback.answer("✅ تم فكّ الربط")
     await callback.message.edit_text(
-        "✅ <b>تم حذف حسابك</b>\n\n"
-        "انحذفت بيانات الحساب وأرصدته ومعاملاته.\n\n"
-        "🌱 إذا بدك تبدأ من جديد، اضغط على /start.",
+        "✅ <b>تم فكّ ربط حساب iChancy</b>\n\n"
+        "رصيدك بالبوت ومكافآتك وسجل عملياتك محفوظين.\n"
+        "للعودة للقائمة اضغط /start.",
         parse_mode="HTML"
     )
-    await callback.answer("✅ تم حذف الحساب.")
+    await send_game_log_message(
+        callback.bot,
+        "📒 <b>سجل iChancy</b> — 🗑 فكّ ربط الحساب\n\n"
+        f"👤 {html.escape(str(callback.from_user.username or callback.from_user.first_name or '—'))} • آيدي <code>{telegram_id}</code>\n"
+        f"🎮 اسم الحساب: <code>{html.escape(str(user.get('ichancy_username') or '—'))}</code>\n"
+        f"🆔 رقم اللاعب: <code>{html.escape(str(user.get('player_id') or '—'))}</code>\n"
+        f"🕒 {repo.get_syria_now():%Y-%m-%d %H:%M}",
+        uid=telegram_id,
+    )
 
 
 @router.callback_query(F.data == "delete_cancel")
