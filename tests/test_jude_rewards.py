@@ -114,6 +114,23 @@ class RewardsTests(unittest.TestCase):
         self.assertIn("الترحيبية",msg["text"])
         self.assertEqual(msg["reply_markup"].inline_keyboard[0][0].callback_data,"deposit_full_balance")
 
+    def test_admin_gifts_without_any_deposit(self):
+        repo.create_user("724")
+        repo.create_wheel_prize("cash",60,100,"60","1")
+        for token, target, count in [("single","724",1),("everyone",None,2)]:
+            self.assertEqual(repo.award_spin_gift(token,"1",target,1,count),count)
+            state = repo.get_wheel_user_state("724")
+            self.assertEqual(state["total_deposits"],0)
+            self.assertFalse(state["eligible"])
+            self.assertEqual(state["current_spins"],1)
+            self.assertEqual(repo.buy_wheel_spin_atomic("724")["reason"],"deposit_required")
+            result = repo.spin_wheel_wallet_atomic("724")
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["source"],"free")
+            self.assertEqual(result["current_spins"],0)
+            self.assertEqual(repo.spin_wheel_wallet_atomic("724")["reason"],"no_spins")
+        self.assertEqual(repo.get_user("724")["bot_balance"],120)
+
     def test_admin_spin_gift(self):
         import asyncio
         from unittest.mock import AsyncMock
