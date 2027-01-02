@@ -77,7 +77,17 @@ def update_user_ichancy_details(telegram_id, username, password, email, player_i
                 AND NULLIF(btrim(u.player_id),'') IS NULL THEN cfg.amount ELSE 0 END
             FROM users u CROSS JOIN welcome_config cfg
             WHERE u.telegram_id=%s AND NULLIF(%s,'') IS NOT NULL AND cfg.id=1
-            ON CONFLICT(uid) DO NOTHING RETURNING amount
+            ON CONFLICT(uid) DO NOTHING RETURNING uid,amount
+        ), welcome_roll AS (
+            INSERT INTO wheel_wallets(telegram_id,free_spins)
+            SELECT u.telegram_id,1 FROM first_link f JOIN users u ON u.telegram_id=f.uid
+            CROSS JOIN welcome_config cfg WHERE cfg.id=1 AND cfg.welcome_spin
+                AND NOT coalesce(u.is_banned,false) AND NULLIF(btrim(u.player_id),'') IS NULL
+            ON CONFLICT(telegram_id) DO UPDATE SET free_spins=wheel_wallets.free_spins+1,updated_at=now()
+            RETURNING telegram_id,paid_spins+free_spins AS remaining
+        ), notices AS (
+            INSERT INTO wallet_receipts(uid,amount,balance,kind)
+            SELECT telegram_id,1,remaining,'welcome_spin' FROM welcome_roll
         )
         UPDATE users SET ichancy_username=%s, ichancy_password=%s, ichancy_email=%s, player_id=%s,
             ichancy_created_at=CASE WHEN NULLIF(btrim(%s),'') IS NOT NULL
@@ -5572,6 +5582,45 @@ def get_wheel_history(limit=50):
     return DatabaseManager.execute_query_dict("""SELECT ws.*, u.telegram_username FROM wheel_spins ws
                                                LEFT JOIN users u ON u.telegram_id = ws.telegram_id
                                                ORDER BY ws.created_at DESC LIMIT %s""", (int(limit),), fetch='all')
+
+
+def automatic_spin_settings(option=None, enabled=False):
+    if option == "welcome":
+        return DatabaseManager.execute_query_dict("""
+            UPDATE welcome_config SET welcome_spin=%s WHERE id=1
+            RETURNING welcome_spin,daily_since""",(enabled,),fetch="one")
+    if option == "daily":
+        return DatabaseManager.execute_query_dict("""
+            UPDATE welcome_config SET daily_since=CASE WHEN %s THEN coalesce(daily_since,now()) END
+            WHERE id=1 RETURNING welcome_spin,daily_since""",(enabled,),fetch="one")
+    return DatabaseManager.execute_query_dict(
+        "SELECT welcome_spin,daily_since FROM welcome_config WHERE id=1",fetch="one")
+
+
+def grant_daily_spins():
+    # A rolling 24-hour interval, independent of the existing deposit reward.
+    row = DatabaseManager.execute_query("""
+        WITH due AS (
+            SELECT f.uid FROM first_game_links f JOIN users u ON u.telegram_id=f.uid
+            CROSS JOIN welcome_config cfg
+            WHERE cfg.id=1 AND cfg.daily_since IS NOT NULL
+              AND NOT coalesce(u.is_banned,false) AND NULLIF(btrim(u.player_id),'') IS NOT NULL
+              AND greatest(cfg.daily_since,f.recorded_at,f.last_free_at) <= now()-interval '24 hours'
+            ORDER BY f.uid LIMIT 500 FOR UPDATE OF f SKIP LOCKED
+        ), awarded AS (
+            UPDATE first_game_links f SET last_free_at=now()
+            FROM due WHERE f.uid=due.uid RETURNING f.uid
+        ), credited AS (
+            INSERT INTO wheel_wallets(telegram_id,free_spins)
+            SELECT uid,1 FROM awarded ORDER BY uid
+            ON CONFLICT(telegram_id) DO UPDATE SET free_spins=wheel_wallets.free_spins+1,updated_at=now()
+            RETURNING telegram_id,paid_spins+free_spins AS remaining
+        ), notices AS (
+            INSERT INTO wallet_receipts(uid,amount,balance,kind)
+            SELECT telegram_id,1,remaining,'daily_spin' FROM credited RETURNING id
+        ) SELECT count(*) FROM notices
+    """, fetch="one")
+    return row[0]
 
 
 def spin_gift_count():

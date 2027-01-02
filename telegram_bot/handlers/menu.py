@@ -20,8 +20,7 @@ import database.repository as repo
 from database.connection import DatabaseManager
 from ichancy_api.client import ichancy_api_client
 from integrations.syriatel_cash import (
-    verify_incoming_deposit,
-    verify_shamcash_deposit,
+    recent_incoming,
     get_shamcash_balance,
     get_syriatel_cash_balance,
     friendly_verification_reason,
@@ -2091,7 +2090,10 @@ async def process_deposit_gateway(callback: CallbackQuery, state: FSMContext):
             f"<code>1 USD = {usd_rate:,.2f} ل.س جديدة</code>"
         )
 
-    amount_prompt = "<b>الآن يرجى إدخال قيمة المبلغ الذي قمت بتحويله ↘️:</b>"
+    lookup = gateway in ("sham_syp","sham_usd","syriatel")
+    await state.update_data(deposit_match=None, short_tx_code=None)
+    amount_prompt = ("🔢 <b>بعد التحويل، أرسل رقم العملية فقط.</b>\nمنبحث بالعمليات الواردة خلال آخر 30 دقيقة."
+                     if lookup else "<b>الآن يرجى إدخال قيمة المبلغ الذي قمت بتحويله ↘️:</b>")
     if payment_qr_file_id:
         qr_titles = {
             'syriatel': 'سيريتل كاش',
@@ -2115,7 +2117,7 @@ async def process_deposit_gateway(callback: CallbackQuery, state: FSMContext):
             await callback.message.answer(f"{instructions}\n\n{amount_prompt}", parse_mode="HTML")
     else:
         await callback.message.edit_text(f"{instructions}\n\n{amount_prompt}", parse_mode="HTML")
-    await state.set_state(BotStates.entering_deposit_amount)
+    await state.set_state(BotStates.entering_deposit_proof if lookup else BotStates.entering_deposit_amount)
     await callback.answer()
 
 
@@ -2302,24 +2304,6 @@ async def process_deposit_amount(message: Message, state: FSMContext):
         ])
         await message.reply(confirmation_text, reply_markup=confirm_keyboard, parse_mode="HTML")
 
-        # إرسال السجل
-        log_text = (
-            f"<b>📨 محاولة إيداع جديدة</b>\n\n"
-            f"<b>🧑‍💼 بيانات المستخدم:</b>\n"
-            f"🔖 Telegram ID: <code>{user_id}</code>\n"
-            f"🖋️ اسم المستخدم: {username}\n"
-            f"🕹️ حساب اللعبة (Player ID): {player_id}\n\n"
-            f"<b>🪙 تفاصيل الإيداع:</b>\n"
-            f"💹 العملة: {currency.upper()}\n"
-            f"🏛️ البوابة: {gateway}\n"
-            f"📈 المبلغ: {amount} {currency.upper()}\n"
-            f"✔️ المعادل بـ SYP: {amount_in_syp:,} ل.س جديدة\n"
-            f"⏰ الوقت: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"🔸 الحالة: في انتظار التأكيد"
-        )
-        if gateway not in ("sham_syp", "sham_usd"):
-            await send_log_message(message.bot, log_text)
-
         await state.set_state(BotStates.entering_deposit_proof)
 
     except Exception as e:
@@ -2356,6 +2340,39 @@ async def process_deposit_proof(message: Message, state: FSMContext):
         photo_id = None
         transfer_number = message.text.strip()
 
+    match = None
+    if gateway in ("sham_syp","sham_usd","syriatel"):
+        import unicodedata
+        if not transfer_number.isdecimal() or not 3 <= len(transfer_number) <= 30:
+            return await message.reply("أرسل رقم العملية فقط كما يظهر بالإيصال.")
+        transfer_number = "".join(str(unicodedata.decimal(c)) for c in transfer_number)
+        try:
+            match = await recent_incoming(gateway, transfer_number, data.get("deposit_payment_destination"))
+        except Exception:
+            logger.exception("Incoming history unavailable for %s", gateway)
+            return await message.reply("تعذّر الاتصال بمزوّد الدفع. أعد إرسال الرقم بعد قليل.")
+        if not match.get("ok"):
+            if match.get("reason")=="not_found":
+                return await message.reply("ما لقينا حوالة واردة مطابقة خلال آخر 30 دقيقة. تأكّد من الرقم والعملة أو راجع الدعم.")
+            return await message.reply("تعذّر التحقق من سجل الحوالات حالياً. أعد إرسال رقم العملية بعد قليل.")
+        if await asyncio.to_thread(repo.is_external_ref_used, transfer_number):
+            return await message.reply("رقم العملية مستخدم سابقاً.")
+        currency = match["currency"].lower()
+        amount = match["amount"]
+        if currency=="usd":
+            if not _get_min_deposit_usd() <= amount <= 5000:
+                return await message.reply(f"المبلغ خارج حدود الإيداع من {_get_min_deposit_usd()} إلى 5,000 دولار.")
+            rate = Decimal(str((await asyncio.to_thread(repo.get_bot_settings)).get("usd_buy_rate") or 0))
+            if not rate.is_finite() or rate <= 0:
+                return await message.reply("سعر الصرف غير متاح حالياً. راجع الدعم.")
+            amount_to_save_syp = amount * rate
+        else:
+            if not _get_min_deposit_syp() <= amount <= MAX_WITHDRAW_SYP:
+                return await message.reply(f"المبلغ خارج حدود الإيداع من {_get_min_deposit_syp():,} إلى {MAX_WITHDRAW_SYP:,} ل.س.")
+            amount_to_save_syp = amount
+        match = dict(expires=match["expires"], external_ref=transfer_number, gateway=gateway,
+                     destination=data.get("deposit_payment_destination"))
+
     username = message.from_user.username or message.from_user.first_name
 
     # إذا لم تكن موجودة (للتوافق) نعيد حسابها بسعر شراء الدولار من قاعدة البيانات
@@ -2370,27 +2387,29 @@ async def process_deposit_proof(message: Message, state: FSMContext):
     short_tx_code = "JUDE-D-" + ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
 
     await state.update_data(
+        deposit_match=match, deposit_currency=currency, deposit_amount=float(amount),
         photo_id=photo_id,
         transfer_number=transfer_number,
-        amount_to_save_syp=amount_to_save_syp,
+        amount_to_save_syp=float(amount_to_save_syp),
         short_tx_code=short_tx_code,
         username=username
     )
 
-    gateway_title = 'Wish Money (USD)' if gateway == 'wish_usd' else gateway.upper()
+    gateway_title = {"sham_syp":"شام كاش","sham_usd":"شام كاش","syriatel":"سيريتل كاش",
+                     "wish_usd":"Wish Money (USD)"}.get(gateway,gateway.upper())
     confirm_text = (
         ("📋 <b>مراجعة طلب الإيداع</b>\n\nدقّق بالمبلغ وصورة الإثبات قبل إرسال الطلب للمراجعة:\n\n"
          if gateway == 'wish_usd' else "📋 <b>مراجعة طلب الإيداع</b>\n\nدقّق بالمبلغ ورقم العملية قبل إرسال الطلب للمراجعة:\n\n")
         + f"🗝️ <b>رمز المعاملة:</b><code>{short_tx_code}</code>\n"
         + f"💳 <b>بوابة الدفع:</b><code>{gateway_title}</code>\n"
-        + f"🪙 <b>المبلغ المدخل:</b><code>{amount:,} {'ل.س' if currency == 'syp' else 'USD'}</code>\n"
+        + f"🪙 <b>المبلغ:</b><code>{amount:,} {'ل.س' if currency == 'syp' else 'USD'}</code>\n"
         + f"💹 <b>الرصيد المكافئ للتعبئة:</b>{_fmt_syp_dual(amount_to_save_syp)}\n"
         + (("📸 <b>الإثبات:</b> صورة مرفقة\n\n") if gateway == 'wish_usd' else f"🔢 <b>الإثبات:</b> <code>{html.escape(str(transfer_number))}</code>\n\n")
         + "إذا كانت التفاصيل صحيحة، اضغط «تأكيد وإرسال الطلب» لإرسالها للمراجعة:"
     )
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text="🔹 تأكيد وإرسال الطلب", callback_data="confirm_my_deposit")],
+        [premium_button(text="🔹 تأكيد وإرسال الطلب", callback_data=f"confirm_my_deposit:{short_tx_code}" if match else "confirm_my_deposit")],
         [premium_button(text="⛔ إلغاء الطلب", callback_data="back_to_main_menu")]
     ])
 
@@ -2400,7 +2419,7 @@ async def process_deposit_proof(message: Message, state: FSMContext):
         await message.answer(confirm_text, reply_markup=keyboard, parse_mode="HTML")
 
 
-@router.callback_query(F.data == "confirm_my_deposit")
+@router.callback_query((F.data == "confirm_my_deposit") | F.data.startswith("confirm_my_deposit:"))
 async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext):
     if not _try_acquire_lock(callback.from_user.id):
         await safe_answer_callback(callback, "⏳ جاري إرسال طلبك، يرجى الانتظار...", show_alert=True)
@@ -2459,8 +2478,20 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
             await safe_answer_callback(callback, "🚧 بيانات الطلب غير مكتملة.", show_alert=True)
             return
 
+        match = data.get("deposit_match")
+        if gateway in ("sham_syp","sham_usd","syriatel"):
+            import time
+            if (not match or callback.data != f"confirm_my_deposit:{short_tx_code}"
+                    or match["external_ref"] != transfer_number or match["gateway"] != gateway
+                    or match["destination"] != data.get("deposit_payment_destination")
+                    or time.time() > match["expires"]):
+                return await safe_answer_callback(callback, "انتهت صلاحية الطلب. أرسل رقم العملية من جديد.", show_alert=True)
+            if await asyncio.to_thread(repo.is_external_ref_used, transfer_number):
+                return await safe_answer_callback(callback, "رقم العملية مستخدم سابقاً.", show_alert=True)
+
         tx_id = await asyncio.to_thread(repo.create_transaction, telegram_id=telegram_id,
             tx_type='deposit_bot',
+            external_ref=transfer_number if match else None,
             amount=amount_to_save_syp,
             payment_method=gateway,
             transfer_number=f"Code: {short_tx_code} | Info: {transfer_number}",
@@ -2479,78 +2510,34 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
         user_auto_verify_note = ""
         auto_provider = None
         auto_mode = 'off'
-        auto_channel_sender = None
         manual_recheck_required = False
         if gateway == 'syriatel':
             auto_mode, _ = get_syriatel_auto_config()
             auto_provider = 'Syriatel Cash'
-            auto_channel_sender = send_syriatel_auto_message
-        elif gateway in ('sham_syp', 'sham_usd'):
+        elif gateway in ('sham_syp','sham_usd'):
             auto_mode, _ = get_shamcash_auto_config()
             auto_provider = 'ShamCash'
-            auto_channel_sender = send_shamcash_auto_message
 
-        if (
-            auto_provider
-            and auto_mode != 'off'
-            and transfer_number
-            and transfer_number != "مكتوب داخل الإيصال"
-        ):
-            try:
-                tx_row = await asyncio.to_thread(repo.get_transaction_by_id, tx_id)
-                if gateway == 'syriatel':
-                    verify = await verify_incoming_deposit(
-                        expected_amount=amount_to_save_syp,
-                        user_reference=transfer_number,
-                        created_at=tx_row.get('created_at') if tx_row else None,
-                    )
-                else:
-                    sham_account = str(payment_destination or getattr(settings, 'SHAM_CASH_API_QUERY', '') or '').strip()
-                    verify = await verify_shamcash_deposit(
-                        expected_amount=amount if currency == 'usd' else amount_to_save_syp,
-                        expected_currency=currency.upper(),
-                        user_reference=transfer_number,
-                        account_address=sham_account,
-                        created_at=tx_row.get('created_at') if tx_row else None,
-                    )
-                if verify.get('ok'):
-                    external_ref = verify.get('external_ref')
-                    if await asyncio.to_thread(repo.is_external_ref_used, external_ref, exclude_tx_id=tx_id):
-                        if external_ref:
-                            await asyncio.to_thread(repo.set_transaction_external_ref, tx_id, external_ref)
-                        auto_verify_note = "🚧 رقم العملية موجود سابقاً، تم تحويل الطلب للمراجعة اليدوية."
-                        user_auto_verify_note = "تعذّر اعتماد الحوالة آلياً؛ طلبك قيد المراجعة اليدوية."
-                    elif auto_mode == 'auto_approve':
-                        approved = await auto_approve_cash_deposit(
-                            callback.bot, tx_id, external_ref=external_ref,
-                            provider_label=auto_provider,
-                            reviewer='auto_syriatel' if gateway == 'syriatel' else 'auto_shamcash',
-                        )
-                        if approved.get('ok'):
-                            auto_verified = True
-                        else:
-                            auto_verify_note = f"🚧 تحقق API نجح لكن تعذر القبول التلقائي ({approved.get('reason')}). تم تحويل الطلب للمراجعة اليدوية."
-                            user_auto_verify_note = "تم العثور على الحوالة، لكن تعذّر اعتمادها آلياً؛ طلبك قيد المراجعة اليدوية."
-                    else:
-                        await asyncio.to_thread(repo.set_transaction_external_ref, tx_id, external_ref)
-                        auto_verify_note = f"✔️ تم التحقق من الحوالة عبر API. رقم العملية: {external_ref}. بانتظار قبول المشرف."
-                        user_auto_verify_note = "تم التحقق من الحوالة، وطلبك بانتظار مراجعة المشرف."
-                else:
+        if auto_provider and auto_mode != 'off':
+            # The user's confirmation is bound to the exact unexpired incoming record.
+            external_ref = match["external_ref"]
+            if auto_mode == 'auto_approve':
+                try:
+                    approved = await auto_approve_cash_deposit(
+                        callback.bot, tx_id, external_ref=external_ref, provider_label=auto_provider,
+                        reviewer='auto_syriatel' if gateway=='syriatel' else 'auto_shamcash')
+                    auto_verified = bool(approved.get('ok'))
+                except Exception:
+                    logger.exception("Automatic approval interrupted for tx %s", tx_id)
+                    current = await asyncio.to_thread(repo.get_transaction_by_id, tx_id)
+                    auto_verified = bool(current and current.get("status") in ("approved","completed"))
+                if not auto_verified:
                     manual_recheck_required = True
-                    reason_text = friendly_verification_reason(verify)
-                    auto_verify_note = (
-                        f"⚠️ <b>تعذر التحقق الآلي عبر {html.escape(auto_provider)}:</b> "
-                        f"<code>{reason_text}</code>. أُرسل الطلب للمراجعة اليدوية؛ زر «إعادة التحقق» يعيد الاستعلام فقط ولا يضيف رصيداً."
-                    )
-                    user_auto_verify_note = _user_auto_verification_note(verify)
-            except Exception as e:
-                logger.error(f"{auto_provider} auto verify flow failed: {e}", exc_info=True)
-                manual_recheck_required = True
-                auto_verify_note = (
-                    f"⚠️ <b>تعذر التحقق الآلي عبر {html.escape(auto_provider)} مؤقتاً.</b> "
-                    "أُرسل الطلب للمراجعة اليدوية؛ زر «إعادة التحقق» يعيد الاستعلام فقط ولا يضيف رصيداً."
-                )
-                user_auto_verify_note = "تعذّر التحقق مؤقتاً؛ طلبك قيد المراجعة اليدوية."
+                    auto_verify_note = "⚠️ تعذّر الاعتماد التلقائي بعد مطابقة الحوالة. راجع الطلب."
+                    user_auto_verify_note = "الحوالة مطابقة وبانتظار مراجعة الإدارة."
+            else:
+                auto_verify_note = f"✅ الحوالة مطابقة. رقم العملية: {external_ref}."
+                user_auto_verify_note = "تم التحقق من الحوالة وبانتظار مراجعة الإدارة."
 
         _, _syriatel_channel = get_syriatel_auto_config()
         _, _shamcash_channel = get_shamcash_auto_config()
@@ -2561,14 +2548,6 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
         )
         # Wish Money is manual-only and never falls through to an automated provider/general group.
         target_chat = get_deposit_review_target(gateway, provider_review_channel)
-
-        if auto_verify_note and auto_channel_sender:
-            auto_notice_channel = _syriatel_channel if gateway == 'syriatel' else _shamcash_channel
-            if not auto_notice_channel or str(auto_notice_channel) != str(target_chat):
-                await auto_channel_sender(
-                    callback.bot,
-                    f"🔸 <b>{auto_provider} Auto</b>\n\n📍 الطلب: <code>#{tx_id}</code>\n🧑‍💼 المستخدم: <code>{telegram_id}</code>\n🪙 المبلغ: {_fmt_syp_dual(amount_to_save_syp)}\n🔍 النتيجة: {auto_verify_note}"
-                )
 
         if auto_verified:
             try:
@@ -2655,17 +2634,6 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
         # Try the configured channel first; if Telegram rejects it, privately notify admins instead.
         await _send_deposit_review_alert(callback.bot, target_chat, group_text(admin_text), admin_keyboard, photo_id)
 
-        if gateway not in ("sham_syp", "sham_usd"):
-            await send_log_message(
-            callback.bot,
-            "📥 <b>طلب إيداع جديد</b> • ⏳ بانتظار المراجعة\n\n"
-            f"🧑‍💼 المستخدم: @{callback.from_user.username if callback.from_user.username else callback.from_user.first_name}\n"
-            f"🔖 الآيدي: <code>{telegram_id}</code>\n"
-            f"📍 رقم الطلب: <code>#{tx_id}</code>\n"
-            f"🪙 المبلغ الأصلي: <code>{amount}</code> <b>{'SYP' if currency == 'syp' else 'USD'}</b>\n"
-            f"💹 المكافئ: <code>{amount_to_save_syp:,} ل.س جديدة</code>\n"
-            f"💳 الوسيلة: <code>{gateway}</code>"
-            )
         await state.clear()
         await safe_answer_callback(callback, "تم إرسال الطلب للمراجعة!")
 

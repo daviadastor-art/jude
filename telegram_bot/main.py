@@ -1031,6 +1031,16 @@ async def button_link_cache_refresh_task():
 cashback_tasks = []
 
 
+async def daily_spin_loop():
+    while True:
+        try:
+            count = await asyncio.to_thread(repo.grant_daily_spins)
+            await asyncio.sleep(1 if count == 500 else 60)
+        except Exception:
+            logger.exception("Could not grant daily wheel spins")
+            await asyncio.sleep(60)
+
+
 async def on_startup(dispatcher: Dispatcher, bot: Bot):
     """تهيئة البوت عند بدء التشغيل."""
     global watchdog_task, ensure_webhook_task, daily_report_task, leaderboard_task, button_link_cache_task, backup_task, usd_rate_auto_task, routers_registered
@@ -1075,6 +1085,7 @@ async def on_startup(dispatcher: Dispatcher, bot: Bot):
             asyncio.create_task(jude_cashback.schedule(bot)),
             asyncio.create_task(jude_cashback.deliver(bot)),
             asyncio.create_task(deliver_wallet_receipts(bot)),
+            asyncio.create_task(daily_spin_loop()),
         ])
 
     commands = [

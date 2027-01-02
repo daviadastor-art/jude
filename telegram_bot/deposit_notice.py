@@ -73,10 +73,12 @@ async def deliver_receipt(bot, row):
     rid, uid, amount, balance, attempts, kind = row
     delay = None
     try:
-        if kind == "spins":
+        if kind in ("spins","welcome_spin","daily_spin"):
             from aiogram.types import InlineKeyboardMarkup
             from telegram_bot.keyboards.premium import premium_button
-            text = (f"🎡 <b>وصلتك هدية من الإدارة!</b>\n\n🎁 عدد اللفات المجانية: <b>{amount:,}</b>\n"
+            title = {"spins":"وصلتك هدية من الإدارة!", "welcome_spin":"وصلتك لفّة ترحيبية!",
+                     "daily_spin":"وصلتك لفّة الـ 24 ساعة!"}[kind]
+            text = (f"🎡 <b>{title}</b>\n\n🎁 عدد اللفات المجانية: <b>{amount:,}</b>\n"
                     f"🎟 لفاتك بعد الهدية: <b>{balance:,}</b>")
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[
                 premium_button(text="🎡 عجلة الحظ", callback_data="wheel_menu")]])

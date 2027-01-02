@@ -35,17 +35,23 @@ body:before{content:"";position:fixed;inset:0;z-index:-1;opacity:.5;background-i
 .stat:first-child b{color:var(--gold)}
 .stat span{display:block;color:var(--muted);font-size:10.5px;margin-top:3px;font-weight:700}
 .wheel-stage{position:relative;width:min(90vw,410px);aspect-ratio:1;margin:30px auto 26px}
-.wheel-aura{position:absolute;inset:-3%;border-radius:50%;background:radial-gradient(circle,#428dff43 30%,#e9c46a20 53%,transparent 70%);animation:aura 3.6s ease-in-out infinite}
-.wheel-shell{position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 50% 35%,#17428a,#06132b 72%);box-shadow:0 0 0 2px #040b19,0 0 0 5px #c9a24a,0 0 0 7px #06132b,0 0 0 8px #e9c46a88,0 28px 60px #000c,inset 0 2px 1px #ffffff1f,inset 0 -10px 30px #000}
-.wheel-svg{position:absolute;inset:7%;width:86%;height:86%;z-index:2;filter:drop-shadow(0 8px 14px #000a);transition:filter .4s}
-.wheel-svg.spinning{filter:drop-shadow(0 0 22px #e9c46a99) drop-shadow(0 8px 14px #000a)}
+.wheel-aura{position:absolute;inset:-9%;border-radius:50%;background:radial-gradient(circle,#027dca55 54%,#008aff29 62%,transparent 71%);pointer-events:none}
+.wheel-shell,.hub{background:conic-gradient(from 35deg,#aebdcc,#fafcff 9%,#738ca5 15%,#d8e8ef 29%,#74879d 43%,#fff 58%,#6b8199 71%,#fff 80%,#8395a9 93%,#aebdcc);border-radius:50%}
+.wheel-shell{position:absolute;inset:0;box-shadow:0 16px 38px #010b1a99,0 0 22px #22baff7d,inset 0 0 2px white}
+.wheel-shell:before{content:"";position:absolute;inset:1%;border-radius:50%;background:linear-gradient(135deg,#163c64,#5c99c4 20%,#12345d 42%,#102f55 71%,#48bdf9 93%,#185187);box-shadow:inset 0 1px 3px white,inset 0 -2px 5px #002753}
+.wheel-shell:after{content:"";position:absolute;inset:3.8%;border-radius:50%;box-shadow:0 0 0 2px #abc0d7,0 0 0 3px #122e52,inset 0 0 0 2px #6583a9;background:#123662}
+.wheel-svg{position:absolute;inset:5%;width:90%;height:90%;z-index:2;border-radius:50%;transition:filter .4s;box-shadow:0 0 4px #000}
+.wheel-svg.spinning{filter:drop-shadow(0 0 14px #5fbfff)}
 #wheelGroup{transform-origin:200px 200px;transition:transform 5.7s cubic-bezier(.08,.78,.08,1)}
-.wheel-svg text{font-family:'Tajawal',Tahoma,Arial,sans-serif;font-weight:800;paint-order:stroke;stroke:#0008;stroke-width:2px;stroke-linejoin:round}
+.wheel-svg text{font-family:Tajawal,Tahoma,Arial,sans-serif;font-weight:800}
 .leds{position:absolute;inset:0;z-index:3;pointer-events:none}
-.led{position:absolute;width:6px;height:6px;border-radius:50%;background:var(--gold2);box-shadow:0 0 8px var(--gold),0 0 2px #fff;transform:translate(-50%,-50%);animation:led 1.6s ease-in-out infinite}
-.pointer{position:absolute;z-index:7;top:-16px;left:50%;width:34px;height:46px;transform:translateX(-50%);background:linear-gradient(90deg,var(--gold3),var(--gold2) 45%,var(--gold));clip-path:polygon(50% 100%,4% 28%,14% 6%,50% 0,86% 6%,96% 28%);filter:drop-shadow(0 5px 5px #000);animation:tip 1.8s ease-in-out infinite}
-.pointer:after{content:"";position:absolute;left:50%;top:9px;width:9px;height:9px;margin-left:-4.5px;border-radius:50%;background:#1a1204;box-shadow:inset 0 1px 2px #000}
-.hub{position:absolute;z-index:6;width:23%;aspect-ratio:1;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;background:radial-gradient(circle at 35% 25%,#2769c4,#0a2457 75%);border:3px solid var(--gold);box-shadow:0 0 0 4px #06132b,0 0 26px #4c91ff6b,inset 0 2px 6px #fff3;color:var(--gold2);font-family:inherit;font-weight:900;font-size:13px;top:50%;left:50%;transform:translate(-50%,-50%);cursor:pointer}.hub span{font-size:24px;line-height:1}.hub:disabled{opacity:.65;cursor:not-allowed}
+.led,.hub i{position:absolute;width:1.7%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 34% 25%,white 6%,#cbd9e7 34%,#61768d 73%,#d1eaff);box-shadow:0 1px 2px #001635;transform:translate(-50%,-50%)}
+.pointer{position:absolute;z-index:7;top:-1%;left:50%;width:8%;height:10%;transform:translateX(-50%);filter:drop-shadow(0 3px 3px #001129)}
+.hub{position:absolute;z-index:6;width:23%;aspect-ratio:1;display:grid;place-items:center;padding:0;border:2px solid #58718e;box-shadow:0 0 0 1px #f4faff,0 4px 9px #021536bf,inset 0 0 0 2px #afc6d8;top:50%;left:50%;transform:translate(-50%,-50%);cursor:pointer}
+.hub i{width:3.7%}
+.hub span{display:grid;place-items:center;width:75%;aspect-ratio:1;border-radius:50%;border:3px solid #214978;box-shadow:0 0 0 1px #f6ffff,inset 0 2px 5px #142d4c;background:conic-gradient(#e2ecf2,#fff,#afbbc6,#fff,#8498ab,#fff,#b0bdc9,#e2ecf2)}
+.hub svg{width:72%;filter:drop-shadow(0 1px 0 white)}
+.hub:disabled{cursor:not-allowed}
 .actions{display:grid;grid-template-columns:1.25fr 1fr;gap:10px}
 .btn{position:relative;overflow:hidden;border:0;border-radius:18px;padding:16px 10px;font-family:inherit;font-weight:900;font-size:15px;cursor:pointer;transition:transform .15s,filter .2s,opacity .2s;color:inherit}
 .btn:active{transform:scale(.96)}
@@ -95,7 +101,13 @@ body:before{content:"";position:fixed;inset:0;z-index:-1;opacity:.5;background-i
 <div class="hero"><span class="eyebrow">JUDE · LUCKY WHEEL</span><div class="title">✦ عجلة الفرصة ✦</div><p class="subtitle">لفّ العجلة واربح من جوائز بوت Jude Robert. الجوائز المعروضة تتحدث تلقائياً حسب إعدادات الإدارة.</p></div>
 <div id="eligibility" class="eligibility" role="status"></div>
 <section class="stats"><div class="stat"><b id="current">—</b><span>لفات حالية</span></div><div class="stat"><b id="free">—</b><span>مجانية</span></div><div class="stat"><b id="paid">—</b><span>مشتراة</span></div><div class="stat"><b id="used">—</b><span>مستخدمة</span></div></section>
-<div class="wheel-stage"><div class="wheel-aura"></div><div class="wheel-shell"></div><svg id="wheelSvg" class="wheel-svg" viewBox="0 0 400 400" aria-label="عجلة الحظ"><defs><linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff0b8"/><stop offset=".5" stop-color="#b8892a"/><stop offset="1" stop-color="#f3d684"/></linearGradient><linearGradient id="sectorNavy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1f4d"/><stop offset="1" stop-color="#173f8f"/></linearGradient><linearGradient id="sectorBlue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b4fb8"/><stop offset="1" stop-color="#3e86ee"/></linearGradient><linearGradient id="sectorLight" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9fb9e4"/><stop offset="1" stop-color="#eef5ff"/></linearGradient><radialGradient id="shade" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#000" stop-opacity=".4"/><stop offset=".35" stop-color="#000" stop-opacity="0"/><stop offset=".88" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff" stop-opacity=".16"/></radialGradient></defs><circle cx="200" cy="200" r="196" fill="#06132b"/><g id="wheelGroup"></g><circle cx="200" cy="200" r="174" fill="url(#shade)" pointer-events="none"/><circle cx="200" cy="200" r="185" fill="none" stroke="url(#rim)" stroke-width="11"/><circle cx="200" cy="200" r="178.5" fill="none" stroke="#f3d98b55" stroke-width="1.5"/></svg><div id="leds" class="leds"></div><div class="pointer"></div><button id="hub" class="hub" onclick="spin()" aria-label="تدوير العجلة"><span>✦</span>تدوير</button></div>
+<div class="wheel-stage"><div class="wheel-aura"></div><div class="wheel-shell"></div><svg id="wheelSvg" class="wheel-svg" viewBox="0 0 400 400" aria-label="عجلة الحظ"><defs>
+<radialGradient id="shade"><stop offset=".28" stop-color="#12305c" stop-opacity=".23"/><stop offset=".4" stop-color="#06215c" stop-opacity="0"/><stop offset=".87" stop-color="#00184e" stop-opacity="0"/><stop offset="1" stop-color="#092857" stop-opacity=".32"/></radialGradient>
+<linearGradient id="goldPrize" x2="0" y2="1"><stop stop-color="#fff8ba"/><stop offset=".32" stop-color="#ffda59"/><stop offset=".62" stop-color="#ca811b"/><stop offset="1" stop-color="#fff49a"/></linearGradient>
+</defs><g id="wheelGroup"></g><circle cx="200" cy="200" r="200" fill="url(#shade)" pointer-events="none"/></svg>
+<div id="leds" class="leds"></div>
+<svg class="pointer" viewBox="0 0 36 45" aria-hidden="true"><path d="M2 2H34L18 42Z" fill="#1e4778" stroke="#d8e1ed" stroke-width="2"/><path d="M4 3L18 11 32 3Z" fill="#99c2df"/><path d="M4 3L18 11V38Z" fill="#4f91bf"/><path d="M32 3L18 11V38Z" fill="#123967"/></svg>
+<button id="hub" class="hub" onclick="spin()" aria-label="تدوير العجلة"><span><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 19 A16 16 0 1 1 11 34 M8 8V20H20" fill="none" stroke="#104985" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button></div>
 <div class="actions"><button id="spinBtn" class="btn spin-btn" onclick="spin()">🎯 تدوير العجلة</button><button id="buyBtn" class="btn buy-btn" onclick="buySpin()">🛒 شراء لفة — 250</button></div>
 <div class="info"><div class="info-card"><i>🎁</i><div style="width:100%"><strong>جوائزك المتاحة</strong><div id="prizeList" class="prize-list">جارٍ تحميل الجوائز…</div></div></div><div class="info-card"><i>🛡️</i><div><strong>جوائز مرتبطة بحسابك</strong>تُطبّق الجوائز آلياً وفق نوعها وشروطها. تفاصيل كل نتيجة تظهر لك فور انتهاء اللفة وفي سجل النتائج.</div></div></div>
 </main>
@@ -106,7 +118,6 @@ body:before{content:"";position:fixed;inset:0;z-index:-1;opacity:.5;background-i
 <script>
 const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
 const initData=tg?.initData||'';let state=null,prizes=[],spinning=false,rotation=0,ctx=null;
-const sectorFills=['url(#sectorNavy)','url(#sectorBlue)','url(#sectorLight)','url(#sectorNavy)','url(#sectorBlue)','url(#sectorLight)'];
 const confettiColors=['#e9c46a','#fff0b8','#34d399','#60a5fa','#f472b6','#a78bfa'];
 const $=id=>document.getElementById(id);const fmt=n=>new Intl.NumberFormat('en-US').format(Number(n||0));
 function closeApp(){try{tg?.close()}catch(_){} }
@@ -117,8 +128,40 @@ function point(cx,cy,r,a){const rad=(a-90)*Math.PI/180;return [cx+r*Math.cos(rad
 function pathFor(start,end,r=174){const a=point(200,200,r,start),b=point(200,200,r,end),large=end-start>180?1:0;return `M 200 200 L ${a[0]} ${a[1]} A ${r} ${r} 0 ${large} 1 ${b[0]} ${b[1]} Z`}
 function wrapLabel(label){const chars=String(label||'—');if(chars.length<=15)return [chars];const words=chars.split(/\s+/),lines=[''];words.forEach(w=>{const i=lines.length-1;if((lines[i]+' '+w).trim().length>15)lines.push(w);else lines[i]=(lines[i]+' '+w).trim()});return lines.slice(0,2)}
 function wheelPrizeParts(p){const type=String(p.type||''),value=Number(p.value||0),label=String(p.label||'الجائزة');let title=label,reward='';if(type==='loss_cashback'){title='استرداد خسائر';reward=`${fmt(value)}%`}else if(type==='bot_balance_percent'){title='زيادة رصيد البوت';reward=`+${fmt(value)}%`}else if(type==='first_deposit_bonus'){title='بونص أول شحن';reward=`${fmt(value)}%`}else if(type==='bonus_percent'||type==='charge_percent'||type==='luck'){title=type==='luck'?'حظ إضافي':'بونص';reward=`${fmt(value)}%`}else if(type==='cash'){title='هدية فورية';reward=fmt(value)}else if(type==='code'){title='كود هدية';reward=fmt(value)}else if(type==='free_spin'||type==='retry'){title=type==='free_spin'?'لفات مجانية':'إعادة محاولة';reward=`${fmt(value||1)} لفة`}else if(type==='nothing'){title='حظ أوفر'}else if(value>0){reward=fmt(value)}return {title:label,reward:type==='item'?'':reward}}
-function renderLeds(){const el=$('leds');el.innerHTML='';for(let i=0;i<24;i++){const a=i*15*Math.PI/180,x=50+46.5*Math.sin(a),y=50-46.5*Math.cos(a);const d=document.createElement('i');d.className='led';d.style.left=x+'%';d.style.top=y+'%';d.style.animationDelay=(i%2?.8:0)+'s';el.appendChild(d)}}
-function renderWheel(){const group=$('wheelGroup');group.innerHTML='';if(!prizes.length)return;const n=prizes.length,step=360/n;prizes.forEach((p,i)=>{const start=i*step,end=(i+1)*step,mid=start+step/2;const g=document.createElementNS('http://www.w3.org/2000/svg','g');const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d',pathFor(start,n===1?359.999:end));path.setAttribute('fill',sectorFills[i%sectorFills.length]);path.setAttribute('stroke','url(#rim)');path.setAttribute('stroke-width','1.8');g.appendChild(path);const flip=mid>90&&mid<270,light=i%3===2,parts=wheelPrizeParts(p),textColor=light?'#0a2358':'#fff';if(parts.reward){const value=document.createElementNS('http://www.w3.org/2000/svg','text');value.setAttribute('x','200');value.setAttribute('y','78');value.setAttribute('text-anchor','middle');value.setAttribute('font-size',String(Math.max(11,Math.min(17,step*.45))));value.setAttribute('font-weight','900');value.setAttribute('fill',light?'#8f6a20':'#fff3c4');value.setAttribute('transform',`rotate(${mid} 200 200) ${flip?'rotate(180 200 78)':''}`);value.textContent=parts.reward;g.appendChild(value)}const label=document.createElementNS('http://www.w3.org/2000/svg','text');label.setAttribute('x','200');label.setAttribute('y',parts.reward?'101':'88');label.setAttribute('text-anchor','middle');label.setAttribute('font-size',String(Math.max(8,Math.min(12,step*.34))));label.setAttribute('fill',textColor);label.setAttribute('transform',`rotate(${mid} 200 200) ${flip?`rotate(180 200 ${parts.reward?'101':'88'})`:''}`);wrapLabel(parts.title).slice(0,2).forEach((lineText,j)=>{const t=document.createElementNS('http://www.w3.org/2000/svg','tspan');t.setAttribute('x','200');t.setAttribute('dy',j===0?'0':'12px');t.textContent=lineText;label.appendChild(t)});g.appendChild(label);const gem=document.createElementNS('http://www.w3.org/2000/svg','path');gem.setAttribute('d','M 200 122 l 5 7 -5 7 -5 -7 Z');gem.setAttribute('fill','url(#rim)');gem.setAttribute('transform',`rotate(${mid} 200 200)`);g.appendChild(gem);group.appendChild(g)});renderLeds()}
+function rivets(parent,n,r){
+  for(let i=0;i<n;i++){
+    const [x,y]=point(50,50,r,i*360/n),dot=document.createElement('i');
+    dot.className='led';dot.style.left=x+'%';dot.style.top=y+'%';parent.appendChild(dot);
+  }
+}
+rivets($('leds'),12,47.7);
+rivets($('hub'),24,44);
+function renderWheel(){
+  const group=$('wheelGroup'),n=prizes.length,step=360/n;
+  group.replaceChildren();
+  function add(tag,attrs){
+    const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+    group.appendChild(node);
+    return node;
+  }
+  prizes.forEach((p,i)=>{
+    const mid=i*step,start=mid-step/2,blue=i%2===0;
+    const color=blue?'#124b9b':'#ffffff';
+    add('path',{d:pathFor(start,start+Math.min(step,359.999),200),fill:color,stroke:color,'stroke-width':0.55});
+    const gold=p.type==='cash'&&Number(p.value)===5000;
+    const title=String(p.label||'—');
+    const font=Math.min(step*0.79,gold?28:(title.length<5?21:17));
+    const text=add('text',{x:200,y:81,transform:'rotate('+mid+' 200 200) rotate(-90 200 81)',
+      'text-anchor':'middle','dominant-baseline':'central','font-size':font,
+      direction:/[ء-ي]/.test(title)?'rtl':'ltr',fill:gold?'url(#goldPrize)':blue?'white':'#0e3f7d'});
+    text.textContent=title;
+    if(gold)text.style.filter='drop-shadow(-1px 1px 1px #00153f)';
+    if(text.getComputedTextLength()>119){
+      text.setAttribute('textLength',119);text.setAttribute('lengthAdjust','spacingAndGlyphs');
+    }
+  });
+}
 function render(){if(!state)return;$('current').textContent=fmt(state.current_spins);$('free').textContent=fmt(state.free_spins);$('paid').textContent=fmt(state.paid_spins);$('used').textContent=fmt(state.used_spins);prizes=state.prizes||[];renderWheel();const eligible=state.eligible!==false,wheelDisabled=state.wheel_enabled===false,canSpin=!wheelDisabled&&state.current_spins>0;$('spinBtn').disabled=!canSpin;$('hub').disabled=!canSpin;$('buyBtn').disabled=wheelDisabled||!eligible;$('buyBtn').textContent=`🛒 شراء لفة — ${fmt(state.price||250)}`;const gate=$('eligibility');gate.classList.toggle('show',!eligible);gate.innerHTML=!eligible?`${state.current_spins>0?'🎟️ لفاتك الحالية جاهزة للاستخدام. للحصول على لفات مجانية إضافية، يجب أن يتجاوز مجموع إيداعاتك المؤكدة':'🔒 تُفتح العجلة بعد أن يتجاوز مجموع إيداعاتك المؤكدة'} <b>${fmt(state.deposit_threshold||500)} ل.س</b>. مجموعك الحالي: <b>${fmt(state.total_deposits)} ل.س</b>.`:'';$('prizeList').innerHTML=prizes.map(p=>{const parts=wheelPrizeParts(p);return `<div class="prize-row"><b>${esc(p.label||parts.title)}</b><span>${esc(parts.reward||'🍀')}</span></div>`}).join('')||'<div class="prize-row">لا توجد جوائز متاحة حالياً</div>';$('history').innerHTML=(state.history||[]).map(x=>`<div class="history-item"><div><b>${esc(x.label)}</b>${x.reward_code?`<br><small>كود الهدية: <code>${esc(x.reward_code)}</code></small>`:''}</div><span>${x.source==='free'?'🎁 مجانية':'🛒 مشتراة'}</span></div>`).join('')||'<div class="history-item">لا توجد نتائج بعد — ابدأ أول لفة!</div>';if(state.wheel_enabled===false)toast('عجلة الحظ متوقفة حالياً')}
 async function load(){try{state=await api('/api/user/wheel');render()}catch(e){toast(e.message)}}
 function audio(){if(!ctx)ctx=new (window.AudioContext||window.webkitAudioContext)();if(ctx.state==='suspended')ctx.resume();return ctx}
@@ -127,10 +170,10 @@ function winSound(){try{const c=audio();[523,659,784,1047].forEach((f,i)=>{const
 function spinSound(){let i=0;const delays=[0,95,180,270,370,480,600,730,870,1020,1180,1350,1530,1720,1920,2130,2350,2580,2820,3070,3330,3600,3880,4160,4440,4710,4970,5210,5430];delays.forEach((d)=>setTimeout(()=>{tick(i++);},d))}
 async function buySpin(){if(spinning)return;try{const r=await api('/api/user/wheel/buy',{method:'POST',body:'{}'});toast(`✅ تمت إضافة لفة — الرصيد المتبقي ${fmt(r.new_balance)}`);await load();tg?.HapticFeedback?.notificationOccurred?.('success')}catch(e){toast('⛔ '+e.message)}}
 function confetti(){const canvas=$('fxCanvas'),c=canvas.getContext('2d');canvas.width=innerWidth*devicePixelRatio;canvas.height=innerHeight*devicePixelRatio;c.scale(devicePixelRatio,devicePixelRatio);const pieces=Array.from({length:150},(_,i)=>({x:innerWidth/2,y:innerHeight*.38,vx:(Math.random()-.5)*12,vy:Math.random()*-12-3,g:Math.random()*.28+.16,s:Math.random()*7+4,r:Math.random()*Math.PI,c:confettiColors[i%confettiColors.length],life:0}));let frame=0;function draw(){c.clearRect(0,0,innerWidth,innerHeight);pieces.forEach(p=>{p.life++;p.x+=p.vx;p.vy+=p.g;p.y+=p.vy;p.r+=.16;c.save();c.translate(p.x,p.y);c.rotate(p.r);c.fillStyle=p.c;c.globalAlpha=Math.max(0,1-p.life/125);c.fillRect(-p.s/2,-p.s/2,p.s,p.s*1.6);c.restore()});if(frame++<125)requestAnimationFrame(draw);else c.clearRect(0,0,innerWidth,innerHeight)}draw()}
-async function spin(){if(spinning)return;if(!state||state.current_spins<1){toast('لا توجد لفات حالياً');return}spinning=true;$('spinBtn').disabled=true;$('hub').disabled=true;$('buyBtn').disabled=true;$('wheelSvg').classList.add('spinning');tg?.HapticFeedback?.impactOccurred?.('heavy');spinSound();try{const result=await api('/api/user/wheel/spin',{method:'POST',body:'{}'});if(result.layout){prizes=result.layout;renderWheel()}const index=prizes.findIndex(p=>Number(p.id)===Number(result.prize_id));const step=360/Math.max(prizes.length,1),mid=index*step+step/2;const normalized=((rotation%360)+360)%360;const delta=360*7+((360-mid)-normalized+360)%360;rotation+=delta;$('wheelGroup').style.transform=`rotate(${rotation}deg)`;setTimeout(()=>{winSound();confetti();showResult(result);state=null;load();$('wheelSvg').classList.remove('spinning');spinning=false},5800)}catch(e){toast('⛔ '+e.message);spinning=false;const canSpin=!!state&&state.current_spins>0&&state.wheel_enabled!==false;$('spinBtn').disabled=!canSpin;$('hub').disabled=!canSpin;$('buyBtn').disabled=!state||state.wheel_enabled===false||state.eligible===false;$('wheelSvg').classList.remove('spinning')}}
+async function spin(){if(spinning)return;if(!state||state.current_spins<1){toast('لا توجد لفات حالياً');return}spinning=true;$('spinBtn').disabled=true;$('hub').disabled=true;$('buyBtn').disabled=true;$('wheelSvg').classList.add('spinning');tg?.HapticFeedback?.impactOccurred?.('heavy');spinSound();try{const result=await api('/api/user/wheel/spin',{method:'POST',body:'{}'});if(result.layout){prizes=result.layout;renderWheel()}const index=prizes.findIndex(p=>Number(p.id)===Number(result.prize_id));const step=360/Math.max(prizes.length,1),mid=index*step;const normalized=((rotation%360)+360)%360;const delta=360*7+((360-mid)-normalized+360)%360;rotation+=delta;$('wheelGroup').style.transform=`rotate(${rotation}deg)`;setTimeout(()=>{winSound();confetti();showResult(result);state=null;load();$('wheelSvg').classList.remove('spinning');spinning=false},5800)}catch(e){toast('⛔ '+e.message);spinning=false;const canSpin=!!state&&state.current_spins>0&&state.wheel_enabled!==false;$('spinBtn').disabled=!canSpin;$('hub').disabled=!canSpin;$('buyBtn').disabled=!state||state.wheel_enabled===false||state.eligible===false;$('wheelSvg').classList.remove('spinning')}}
 function showResult(r){$('resultTitle').textContent=r.prize_type==='nothing'?'حظ أوفر!':'مبروك، ربحت!';let note='تم تطبيق الجائزة على حسابك مباشرة.';if(r.prize_type==='item')note='جائزة عينية محفوظة في سجلّك. تواصل مع الإدارة لاستلامها.';if(r.prize_type==='charge_percent')note='بونص على شحن iChancy النقدي القادم.';if(r.prize_type==='bonus_percent')note='بونص على الإيداع القادم في البوت.';if(r.prize_type==='loss_cashback')note=Number(r.reward_amount||0)>0?`تمت إضافة ${fmt(r.reward_amount)} ل.س إلى رصيدك.`:'حُفظت الجائزة، وستُطبّق تلقائيًا عند تسجيل خسارة مؤهلة.';if(r.prize_type==='first_deposit_bonus')note=`تم تفعيل بونص ${fmt(r.prize_value)}% لأول شحن وعمولة السحب لأول سحب لك.`;if(r.prize_type==='code')note=`كود هديتك النقدي بقيمة ${fmt(r.reward_amount)} ل.س جديدة: <code>${esc(r.gift_code||'—')}</code><br>استرده من خيار «استرداد كود الهدية» في البوت.`;$('resultText').innerHTML=`حصلت على<br><b>${esc(r.label)}</b><br><br>${note}`;$('resultModal').classList.add('show');tg?.HapticFeedback?.notificationOccurred?.(r.prize_type==='nothing'?'warning':'success')}
 function closeResult(){$('resultModal').classList.remove('show');const canSpin=!!state&&state.current_spins>0&&state.wheel_enabled!==false;$('spinBtn').disabled=!canSpin;$('hub').disabled=!canSpin;$('buyBtn').disabled=!state||state.wheel_enabled===false||state.eligible===false}
-addEventListener('resize',renderLeds);load();
+load();
 </script>
 </body>
 </html>

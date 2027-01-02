@@ -441,6 +441,76 @@ async def get_shamcash_logs(account_address, period="7"):
     }
 
 
+def _incoming_time(raw):
+    """Provider timestamps without an offset are local Damascus wall time."""
+    local = timezone(timedelta(hours=3))
+    text = str(raw or "").strip()
+    try:
+        if text.isdecimal() and len(text) in (10,13):
+            return datetime.fromtimestamp(int(text)/(1000 if len(text)==13 else 1), timezone.utc)
+        if ':' not in text:
+            return None
+        dt = datetime.fromisoformat(text.replace("/", "-").replace("Z","+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=local)
+    except (ValueError, OSError, OverflowError):
+        return None
+
+
+async def recent_incoming(gateway, reference, destination, now=None):
+    """Only exact references in the receiving account's incoming feed are eligible."""
+    ref = str(reference).strip()
+    if not (ref.isascii() and ref.isdecimal() and 3 <= len(ref) <= 30):
+        return {"ok":False,"reason":"invalid_transaction_number"}
+    sham = gateway in ("sham_syp","sham_usd")
+    currency = "USD" if gateway=="sham_usd" else "SYP"
+    address = str(destination or "").strip()
+    if sham:
+        address = address or str(getattr(settings,"SHAM_CASH_API_QUERY","") or "").strip()
+        feeds = [await get_shamcash_logs(address)]
+    elif gateway=="syriatel":
+        import re
+        numbers = list(dict.fromkeys(re.findall(r"(?<!\d)(?:\+?9639|09)\d{8}(?!\d)", address)))
+        if address and not numbers:
+            return {"ok":False,"reason":"account_required"}
+        feeds = await asyncio.gather(*(get_incoming_history(query=num) for num in (numbers or [None])))
+    else:
+        return {"ok":False,"reason":"invalid_reference"}
+    now = now or datetime.now(timezone.utc)
+    matches = []
+    for feed in feeds:
+        if not feed.get("ok"):
+            return feed
+        for tx in feed.get("transactions") or []:
+            if not isinstance(tx,dict):
+                continue
+            found = _sham_transaction_reference(tx) if sham else _transaction_reference(tx)
+            if found != ref:
+                continue
+            direction = str(tx.get("direction") or tx.get("flow") or "").lower().strip()
+            if direction and direction not in ("in","incoming","inbound","credit","received","receive","deposit","وارد","استلام"):
+                continue
+            if str(tx.get("type","")).lower() in ("out","outgoing","sent","send","debit","withdraw","صادر"):
+                continue
+            if str(tx.get("status","")).lower() in ("failed","pending","reversed","rejected","cancelled","canceled","expired","refunded"):
+                continue
+            unit = _sham_transaction_currency(tx)
+            if (sham or unit) and unit != currency:
+                continue
+            dt = _incoming_time(_sham_transaction_date(tx) or tx.get("timestamp"))
+            if not dt or not now-timedelta(minutes=30) <= dt <= now:
+                continue
+            amount = _sham_transaction_amount(tx) if sham else _parse_decimal(tx.get("amount",tx.get("net")))
+            if not amount or amount<=0 or amount>1000000000000:
+                continue
+            if currency=="SYP" and amount!=amount.to_integral_value():
+                continue
+            if currency=="USD" and amount != amount.quantize(Decimal("0.01")):
+                continue
+            matches.append({"ok":True,"amount":amount,"external_ref":found,"currency":currency,
+                            "expires":dt.timestamp()+1800})
+    return matches[0] if len(matches)==1 else {"ok":False,"reason":"not_found"}
+
+
 async def find_shamcash_transaction(transaction_number, account_address):
     """Find a ShamCash transaction using API Syria's documented find_tx endpoint."""
     account = str(account_address or "").strip()

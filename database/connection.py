@@ -1197,6 +1197,24 @@ class DatabaseManager:
             UNION SELECT user_telegram_id FROM transactions
                 WHERE type IN ('deposit_to_game','withdraw_from_game') AND status IN ('completed','approved')
             ON CONFLICT DO NOTHING;
+            ALTER TABLE welcome_config ADD COLUMN IF NOT EXISTS welcome_spin BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE welcome_config ADD COLUMN IF NOT EXISTS daily_since TIMESTAMPTZ;
+            ALTER TABLE first_game_links ADD COLUMN IF NOT EXISTS last_free_at TIMESTAMPTZ;
+            ALTER TABLE welcome_config ADD COLUMN IF NOT EXISTS blue_labels BOOLEAN NOT NULL DEFAULT FALSE;
+            DO $$ BEGIN
+                UPDATE welcome_config SET blue_labels=TRUE WHERE id=1 AND NOT blue_labels;
+                IF FOUND THEN
+                    UPDATE wheel_prizes p SET label=v.title FROM (VALUES
+                        ('jude10_deposit','10%','بونص 10%'),
+                        ('jude10_nothing','اوفر','حظ أوفر'),
+                        ('jude10_charge','5%','بونص 5%'),
+                        ('jude10_retry','تدوير','إعادة التدوير'),
+                        ('jude10_instant','3%','بونص 3%'),
+                        ('jude10_200','200','رصيد 200')
+                    ) v(key,old_label,title)
+                    WHERE p.config_key=v.key AND p.label=v.old_label AND NOT p.deleted;
+                END IF;
+            END $$;
             CREATE TABLE IF NOT EXISTS spin_gift_batches (
                 token TEXT PRIMARY KEY, admin_id TEXT NOT NULL, target_uid TEXT,
                 amount INT NOT NULL CHECK (amount BETWEEN 1 AND 1000),

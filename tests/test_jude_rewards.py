@@ -131,6 +131,33 @@ class RewardsTests(unittest.TestCase):
             self.assertEqual(repo.spin_wheel_wallet_atomic("724")["reason"],"no_spins")
         self.assertEqual(repo.get_user("724")["bot_balance"],120)
 
+    def test_automatic_wheel(self):
+        self.assertFalse(repo.automatic_spin_settings()['welcome_spin'])
+        self.assertIsNone(repo.automatic_spin_settings()['daily_since'])
+        repo.automatic_spin_settings("welcome", True)
+        repo.create_user("724")
+        repo.update_user_ichancy_details("724","unconfirmed","p","e",None)
+        self.assertEqual(repo.get_wheel_user_state("724")["free_spins"],0)
+        for pid in ("123","123","456"):
+            repo.update_user_ichancy_details("724","confirmed","p","e",pid)
+            repo.clear_ichancy_account_user_ids(["724"])
+        repo.update_user_ichancy_details("724","confirmed","p","e","789")
+        self.assertEqual(repo.get_wheel_user_state("724")["free_spins"],1)
+        self.assertEqual(repo.get_user("724")["bot_balance"],0)
+        repo.automatic_spin_settings("welcome", False)
+        repo.automatic_spin_settings("daily", True)
+        self.assertEqual(repo.grant_daily_spins(),0)
+        with cb.tx() as c:
+            c.execute("UPDATE welcome_config SET daily_since=now()-interval '25 hours'")
+            c.execute("UPDATE first_game_links SET recorded_at=now()-interval '24 hours'")
+        self.assertEqual(repo.grant_daily_spins(),1)
+        self.assertEqual(repo.grant_daily_spins(),0)
+        self.assertEqual(repo.get_wheel_user_state("724")["free_spins"],2)
+        repo.automatic_spin_settings("daily",False)
+        with cb.tx() as c:
+            c.execute("UPDATE first_game_links SET last_free_at=now()-interval '25 hours'")
+        self.assertEqual(repo.grant_daily_spins(),0)
+
     def test_admin_spin_gift(self):
         import asyncio
         from unittest.mock import AsyncMock
@@ -203,7 +230,7 @@ class RewardsTests(unittest.TestCase):
     def test_new_defaults(self):
         rows=repo.list_wheel_prizes()
         self.assertEqual([(r['label'],r['weight']) for r in rows],
-                         list(zip('10% 250 اوفر 5% تدوير 60 5000 3% 100 200'.split(),[5,0,25,15,25,8,0,22,0,0])))
+                         list(zip(['بونص 10%','250','حظ أوفر','بونص 5%','إعادة التدوير','60','5000','بونص 3%','100','رصيد 200'],[5,0,25,15,25,8,0,22,0,0])))
         self.assertEqual(len(repo.get_wheel_user_state('723')['prizes']),10)
         self.assertTrue(repo.set_wheel_bonus(rows[3]['id'],'bonus_percent'))
         repo.delete_wheel_prize(rows[0]['id'])

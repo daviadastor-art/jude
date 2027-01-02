@@ -2625,7 +2625,6 @@ async def process_custom_rejection(message: Message):
     await notify_user_about_transaction(message.bot, tx, user_text)
     if tx_type == "withdraw_bot":
         await send_log_message(message.bot, log_text)
-    updated_chat = None
 
     # تحديث رسالة القناة الأصلية لعرض الحالة النهائية
     if pending.get('channel_chat_id') and pending.get('channel_message_id'):
@@ -2636,11 +2635,8 @@ async def process_custom_rejection(message: Message):
                 text=f"⛔ <b>تم رفض الطلب #{tx_id}</b>\n🖋️ السبب: {html.escape(reason)}",
                 parse_mode="HTML"
             )
-            updated_chat = pending['channel_chat_id']
         except Exception as e:
             logger.warning(f"Could not update channel message after rejection: {e}")
-    if tx_type != "withdraw_bot":
-        await send_deposit_result(message.bot, tx, updated_chat, log_text)
 
     await message.answer(f"⛔ رُفض الطلب <code>#{tx_id}</code> وحفظ السبب وإشعار المستخدم بنجاح.", parse_mode="HTML")
     await asyncio.to_thread(repo.clear_pending_rejection, message.from_user.id)
@@ -2688,7 +2684,7 @@ async def dep_reject_reason_callback(callback: CallbackQuery, state: FSMContext)
     await safe_answer_callback(callback, "⏳ جارٍ رفض الإيداع...")
     await asyncio.to_thread(repo.update_transaction_status, tx_id, 'rejected', reviewed_by=callback.from_user.id)
     await asyncio.to_thread(repo.update_transaction_rejection_reason, tx_id, reason)
-    updated = await safe_edit_text(callback.message, f"⛔ تم رفض طلب الإيداع <code>#{tx_id}</code>\n🖋️ السبب: {reason}", parse_mode="HTML")
+    await safe_edit_text(callback.message, f"⛔ تم رفض طلب الإيداع <code>#{tx_id}</code>\n🖋️ السبب: {reason}", parse_mode="HTML")
     await _send_with_retry(
         notify_user_about_transaction(
             callback.bot,
@@ -2698,16 +2694,6 @@ async def dep_reject_reason_callback(callback: CallbackQuery, state: FSMContext)
             f"🖋️ سبب الرفض: {html.escape(reason)}"
         ),
         label="notify_user(dep reject)"
-    )
-    await _send_with_retry(
-        send_deposit_result(
-            callback.bot, tx, getattr(getattr(callback.message, "chat", None), "id", None) if updated else None,
-            f"⛔ <b>تم رفض طلب الإيداع</b>\n\n"
-            f"📍 الطلب: <code>#{tx_id}</code>\n"
-            f"🧑‍💼 المستخدم: <code>{tx['user_telegram_id']}</code>\n"
-            f"🖋️ السبب: {html.escape(reason)}"
-        ),
-        label="send_log(dep reject)"
     )
 
 
@@ -3629,6 +3615,7 @@ def wheel_admin_keyboard():
         [premium_button(text="➕ إضافة جائزة", callback_data="adm_wheel_add")],
         [premium_button(text="📋 الجوائز الحالية", callback_data="adm_wheel_prizes"), premium_button(text="📜 سجل النتائج", callback_data="adm_wheel_history")],
         [premium_button(text="🎁 إهداء لفات", callback_data="adm_wheel_gift")],
+        [premium_button(text="🎟 اللفات التلقائية", callback_data="auto_spins")],
         [premium_button(text="↩️ لوحة التحكم", callback_data="caesar_control_panel")],
     ])
 
@@ -3982,6 +3969,30 @@ async def welcome_amount(message: Message, state: FSMContext):
     await state.clear()
     text, keyboard = welcome_panel(cfg)
     await message.answer("✅ انحفظ المبلغ.\n\n"+text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(F.data.regexp(r"^auto_spins(?::(welcome|daily):[01])?$"))
+async def automatic_spins_admin(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    parts = callback.data.split(":")
+    args = (parts[1], parts[2]=="1") if len(parts)==3 else ()
+    cfg = await asyncio.to_thread(repo.automatic_spin_settings, *args)
+    rows = []
+    for key,name,on in [("welcome","اللفة الترحيبية",cfg["welcome_spin"]),
+                        ("daily","لفة كل 24 ساعة",cfg["daily_since"])]:
+        rows.append([premium_button(text=("🟢 إيقاف " if on else "⚪ تفعيل ")+name,
+                                    callback_data=f"auto_spins:{key}:{0 if on else 1}")])
+    rows.append([premium_button(text="↩️ رجوع",callback_data="adm_wheel_menu")])
+    await safe_edit_text(callback.message,
+        "🎟 <b>اللفات التلقائية</b>\n\n"
+        "🎁 الترحيبية مرة واحدة عند تأكيد أول حساب iChancy.\n\n"
+        "🕒 لفّة كل 24 ساعة لكل لاعب عنده حساب مؤكد، حتى لو ما أودع. "
+        "أول لفّة بعد 24 ساعة من التفعيل أو تأكيد الحساب، أيهما أحدث.\n\n"
+        "الخيارين مستقلّين عن لفّة الإيداع وعن الهدية النقدية.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await safe_answer_callback(callback)
 
 
 def spin_cancel():

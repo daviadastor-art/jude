@@ -5,6 +5,68 @@ from datetime import datetime, timezone
 from integrations import syriatel_cash as api
 
 
+class IncomingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_number_only_then_bound_confirmation(self):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        from decimal import Decimal
+        from telegram_bot.handlers import menu
+        from aiogram import Bot, Dispatcher
+        bot = Bot("12345:dummy")
+        state = Dispatcher().fsm.get_context(bot=bot,chat_id=123,user_id=123)
+        user = SimpleNamespace(id=123,username="example",first_name="Player")
+        message = SimpleNamespace(from_user=user,reply=AsyncMock(),answer=AsyncMock(),edit_text=AsyncMock(),
+                                  edit_reply_markup=AsyncMock(),text="123456")
+        callback = SimpleNamespace(from_user=user,message=message,answer=AsyncMock(),bot=bot)
+        for gateway,currency,value,credit in [("sham_usd","USD","25.50",2550),("sham_syp","SYP","1234",1234),
+                                              ("syriatel","SYP","2500",2500)]:
+            callback.data="dep_gate_"+gateway
+            await state.update_data(deposit_currency=currency.lower())
+            match=dict(ok=True,currency=currency,amount=Decimal(value),external_ref="123456",expires=time.time()+60)
+            with patch.object(menu.repo,"get_payment_routing_context",return_value={"address":"0933123456"}), \
+                 patch.object(menu.repo,"get_payment_qr_file_id",return_value=None), \
+                 patch.object(menu.repo,"get_bot_settings",return_value=dict(usd_buy_rate=100,min_deposit_syp=100,
+                     shamcash_auto_mode="auto_approve",syriatel_auto_mode="auto_approve")), \
+                 patch.object(menu,"recent_incoming",AsyncMock(return_value=match)), \
+                 patch.object(menu.repo,"is_external_ref_used",return_value=False), \
+                 patch.object(menu.repo,"service_gate_status",return_value=(True,"")), \
+                 patch.object(menu,"has_pending_transaction",return_value=False), \
+                 patch.object(menu.repo,"create_transaction",return_value=45) as create, \
+                 patch.object(menu,"send_log_message",AsyncMock()) as log, \
+                 patch.object(menu,"auto_approve_cash_deposit",AsyncMock(return_value={"ok":True})) as approve:
+                await menu.process_deposit_gateway(callback,state)
+                self.assertEqual(await state.get_state(),menu.BotStates.entering_deposit_proof.state)
+                await menu.process_deposit_proof(message,state)
+                create.assert_not_called()
+                callback.data="confirm_my_deposit:old"
+                await menu.confirm_my_deposit_callback(callback,state)
+                create.assert_not_called()
+                callback.data=message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+                await menu.confirm_my_deposit_callback(callback,state)
+                self.assertEqual(create.call_args.kwargs["amount"],credit)
+                self.assertEqual(create.call_args.kwargs["external_ref"],"123456")
+                approve.assert_awaited_once()
+                log.assert_not_awaited()
+
+    async def test_recent_only(self):
+        from unittest.mock import AsyncMock,patch
+        from decimal import Decimal
+        now=datetime(2027,1,1,0,10,tzinfo=timezone.utc)
+        for gateway,unit,value in [('sham_syp','SYP','600'),('sham_usd','USD','25.75'),('syriatel','SYP','1234')]:
+            fn='get_incoming_history' if gateway=='syriatel' else 'get_shamcash_logs'
+            tx=dict(tran_id='456123',transaction_no='456123',date='2027-01-01 02:40:00',currency=unit,amount=value)
+            async def verify(**changes):
+                with patch.object(api,fn,AsyncMock(return_value=dict(ok=True,transactions=[dict(tx,**changes)]))):
+                    return await api.recent_incoming(gateway,'456123','0933123456',now)
+            self.assertEqual((await verify())['amount'],Decimal(value))
+            self.assertTrue((await verify(date='2026-12-31T23:41:00Z'))['ok'])
+            for bad in [dict(date='2027-01-01 02:39:59'),dict(date='2027-01-01 03:10:01'),
+                        dict(date=None),dict(currency="EUR"),dict(direction="outgoing"),
+                        dict(status="pending"),dict(amount="-10"),dict(tran_id="789",transaction_no="789")]:
+                self.assertFalse((await verify(**bad))['ok'],bad)
+
+
 class SyriatelCashApiTests(unittest.TestCase):
     def test_transaction_number_match_requires_exact_amount(self):
         tx = {"transaction_no": "123456", "amount": "25000", "date": "2026-09-21 08:00:00"}
