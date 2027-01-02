@@ -9,7 +9,7 @@ from datetime import datetime
 from contextlib import suppress
 from aiogram import Router, F
 from aiogram.filters import StateFilter
-from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt
+from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt, game_notice
 from telegram_bot.keyboards.inline import get_deposit_followup_keyboard
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, WebAppInfo, InputMediaPhoto
 from aiogram.fsm.context import FSMContext
@@ -4018,30 +4018,10 @@ async def confirm_game_deposit_callback(callback: CallbackQuery, state: FSMConte
     success = result.get('success') if isinstance(result, dict) else bool(result)
 
     if success:
-        user = {
-            'bot_balance': int(result.get('bot_balance') or 0),
-            'game_bonus_amount': int(result.get('game_bonus_amount') or 0),
-        }
-        new_game = int(result.get('game_balance') or 0)
-        cash_amount = int(result.get('cash_amount') or amount_syp) if isinstance(result, dict) else int(amount_syp)
-        bonus_amount = int(result.get('bonus_amount') or 0) if isinstance(result, dict) else 0
-        promo_amount = int(result.get('promo_amount') or 0) if isinstance(result, dict) else 0
-        total_to_game = int(result.get('total_to_game') or data['game_deposit_nsp']) if isinstance(result, dict) else int(data['game_deposit_nsp'])
-        bonus_success_line = f"🧧 بونص اللعب المرفق: <code>{bonus_amount:,} ل.س جديدة</code>\n" if bonus_amount > 0 else ""
-        promo_success_line = f"🎟️ رصيد الأكواد المستخدم: <code>{promo_amount:,} ل.س جديدة</code>\n" if promo_amount > 0 else ""
+        keyboard = get_user_menu_keyboard(callback.from_user.id)
+        keyboard.inline_keyboard.insert(0, get_deposit_followup_keyboard().inline_keyboard[0])
         await safe_edit_text(
-            callback.message,
-            f"✅ <b>تم شحن حساب اللعبة بنجاح</b>\n\nهاي تفاصيل العملية ورصيدك بعد الشحن:\n\n"
-            f"💹 من رصيدك: <code>{cash_amount:,} ل.س جديدة</code> → <code>{cash_amount:,} ل.س جديدة</code>\n"
-            f"{bonus_success_line}"
-            f"{promo_success_line}"
-            f"🕹️ الإجمالي الذي وصل إلى iChancy: <code>{total_to_game:,} ل.س جديدة</code>\n"
-            f"🔷 رصيد البوت الآن: {_fmt_syp_dual(safe_balance(user))}\n"
-            f"🧧 بونص اللعب النشط داخل اللعبة: <code>{int(user.get('game_bonus_amount') or 0):,} ل.س جديدة</code>\n"
-            f"🕹️ رصيد iChancy المسجل: <code>{new_game:,} ل.س جديدة</code>\n\n"
-            f"🏡 يمكنك العودة إلى القائمة الرئيسية أدناه.",
-            reply_markup=get_user_menu_keyboard(callback.from_user.id),
-            parse_mode="HTML"
+            callback.message, game_notice(result), reply_markup=keyboard, parse_mode="HTML"
         )
         await safe_answer_callback(callback, "تم الشحن بنجاح!")
     else:

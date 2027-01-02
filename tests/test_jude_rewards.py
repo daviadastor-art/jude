@@ -11,6 +11,26 @@ from database import repository as repo
 
 
 class WheelPhotoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_successful_game_charge_offers_current_balance(self):
+        from telegram_bot.handlers import menu
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        for left in (0,750):
+            state=AsyncMock()
+            state.get_data.return_value={'game_deposit_syp':500}
+            callback=SimpleNamespace(from_user=SimpleNamespace(id=723),message=AsyncMock(),
+                                     answer=AsyncMock(),bot=AsyncMock())
+            result=dict(success=True, cash_amount=500, total_to_game=525, bonus_amount=25,
+                        bot_balance=left, game_balance=800)
+            with patch.object(repo,'service_gate_status',return_value=(True,'')), \
+                 patch.object(menu,'deposit_to_player_game',new=AsyncMock(return_value=result)):
+                await menu.confirm_game_deposit_callback(callback,state)
+            notice=callback.message.edit_text.await_args
+            self.assertIn('525',notice.args[0])
+            self.assertIn(f'{left} ل.س',notice.args[0])
+            self.assertEqual(notice.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,
+                             "deposit_full_balance")
+
     async def test_screen_photo_is_optional(self):
         from telegram_bot.handlers import menu
         from unittest.mock import AsyncMock
@@ -60,6 +80,36 @@ class RewardsTests(unittest.TestCase):
             if self._testMethodName != 'test_new_defaults':
                 c.execute("UPDATE wheel_prizes SET weight=0")
             c.execute("UPDATE jude_cb_config SET installed='2026-01-01'")
+
+    def test_receipt_on_committed_credits_only(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from telegram_bot.deposit_notice import claim_receipts, deliver_receipt
+        with cb.tx() as c:
+            c.execute("DELETE FROM wallet_receipts")
+            c.execute("UPDATE users SET bot_balance=bot_balance-10 WHERE telegram_id='723'")
+            c.execute("""INSERT INTO transactions(user_telegram_id,type,amount,status)
+                         VALUES('723','deposit_bot',500,'pending') RETURNING id""")
+            tid = c.fetchone()['id']
+        self.assertTrue(repo.approve_deposit_atomic('723',500,50,tid,'manual')['ok'])
+        with self.assertRaises(ValueError), cb.tx() as c:
+            c.execute("UPDATE users SET bot_balance=bot_balance+300 WHERE telegram_id='723'")
+            raise ValueError()
+        self.assertFalse(claim_receipts())
+        repo.adjust_user_bot_balance('723',100)
+        rows = claim_receipts()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][1:4],('723',100,10640))
+        self.assertFalse(claim_receipts())
+        bot=AsyncMock()
+        asyncio.run(deliver_receipt(bot,rows[0]))
+        notice=bot.send_message.await_args.kwargs
+        self.assertEqual(notice['chat_id'],723)
+        self.assertIn("10,640",notice['text'])
+        self.assertEqual(notice['reply_markup'].inline_keyboard[0][0].callback_data,"deposit_full_balance")
+        with cb.tx() as c:
+            c.execute("SELECT count(*) AS n FROM wallet_receipts")
+            self.assertEqual(c.fetchone()['n'],0)
 
     def test_self_unlink_keeps_wallet_and_history(self):
         import asyncio

@@ -1171,6 +1171,34 @@ class DatabaseManager:
             idx_support_status,
             idx_tlb_snap_cycle,
             idx_tlb_results_week,
+            # Store only committed increases. No network I/O in a wallet transaction.
+            """
+            CREATE TABLE IF NOT EXISTS wallet_receipts (
+                id BIGSERIAL PRIMARY KEY,
+                uid TEXT NOT NULL,
+                amount BIGINT NOT NULL,
+                balance BIGINT NOT NULL,
+                ready_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                attempts INT NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS wallet_receipts_due ON wallet_receipts(ready_at,id);
+            CREATE OR REPLACE FUNCTION queue_wallet_receipt() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            DECLARE previous BIGINT := 0;
+            BEGIN
+                IF TG_OP = 'UPDATE' THEN
+                    previous := coalesce(OLD.bot_balance,0);
+                END IF;
+                IF NEW.bot_balance > previous AND NEW.telegram_id ~ '^[1-9][0-9]*$'
+                   AND current_setting('jude.deposit_receipt', true) IS DISTINCT FROM 'on' THEN
+                    INSERT INTO wallet_receipts(uid,amount,balance)
+                    VALUES(NEW.telegram_id,NEW.bot_balance-previous,NEW.bot_balance);
+                END IF;
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER notify_wallet_credit AFTER INSERT OR UPDATE OF bot_balance ON users
+                FOR EACH ROW EXECUTE FUNCTION queue_wallet_receipt();
+            """,
         ]
 
         conn = None

@@ -47,7 +47,7 @@ from database.connection import DatabaseManager
 from telegram_bot.middlewares.terms_check import TermsCheckMiddleware, invalidate_user_status_cache
 from telegram_bot.middlewares.performance import SlowUpdateMiddleware
 from telegram_bot.handlers import start, menu, admin, onboarding
-from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt
+from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt, deliver_wallet_receipts
 from telegram_bot.keyboards.inline import get_deposit_followup_keyboard
 from telegram_bot import leaderboard as lb_engine
 from telegram_bot import button_editor
@@ -1071,7 +1071,11 @@ async def on_startup(dispatcher: Dispatcher, bot: Bot):
 
     from telegram_bot import jude_cashback
     if not cashback_tasks:
-        cashback_tasks.extend([asyncio.create_task(jude_cashback.schedule(bot)),asyncio.create_task(jude_cashback.deliver(bot))])
+        cashback_tasks.extend([
+            asyncio.create_task(jude_cashback.schedule(bot)),
+            asyncio.create_task(jude_cashback.deliver(bot)),
+            asyncio.create_task(deliver_wallet_receipts(bot)),
+        ])
 
     commands = [
         BotCommand(command="start", description="🏡 القائمة الرئيسية"),

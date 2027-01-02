@@ -645,7 +645,8 @@ def complete_oxapay_payment_atomic(payload):
             if cursor.rowcount == 0:
                 bonus_added = max(0, bonus_added - wheel_bonus_value)
         cursor.execute(
-            """UPDATE users
+            """SET LOCAL jude.deposit_receipt = 'on';
+               UPDATE users
                   SET bot_balance = COALESCE(bot_balance, 0) + %s
                 WHERE telegram_id = %s RETURNING bot_balance""",
             (deposit_added + bonus_added, str(telegram_id))
@@ -1600,7 +1601,8 @@ def approve_deposit_atomic(telegram_id, deposit_amount, bonus_amount, tx_id, rev
         # 3) الإيداع والبونص يصبحان رصيداً نقدياً واحداً قابلاً للسحب.
         bonus_base_added = 0
         cursor.execute(
-            """UPDATE users
+            """SET LOCAL jude.deposit_receipt = 'on';
+               UPDATE users
                SET bot_balance = COALESCE(bot_balance, 0) + %s,
                    vip_tier = COALESCE(%s, vip_tier)
                WHERE telegram_id = %s
