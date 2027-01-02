@@ -6,6 +6,20 @@ from telegram_bot.handlers import menu
 
 
 class AutoShamCashAuditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_manual_shamcash_has_one_destination(self):
+        from telegram_bot.handlers import admin
+        bot = AsyncMock()
+        with patch.object(menu, "get_shamcash_auto_config", return_value=("off", "-123")), \
+             patch.object(admin, "send_log_message", new=AsyncMock()) as misc:
+            for method in ("sham_syp", "sham_usd"):
+                tx = {"payment_method":method}
+                await admin.send_deposit_result(bot, tx, -123, "done")
+                bot.send_message.assert_not_awaited()
+                await admin.send_deposit_result(bot, tx, None, "done")
+                bot.send_message.assert_awaited_once_with(chat_id="-123", text="done", parse_mode="HTML")
+                bot.reset_mock()
+            misc.assert_not_awaited()
+
     async def test_auto_syriatel_approval_sends_full_audit_to_channel(self):
         before_user = {
             "telegram_username": "syriatel_player",
@@ -120,7 +134,10 @@ class AutoShamCashAuditTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertTrue(result["ok"])
-        report = log_message.await_args.args[1]
+        log_message.assert_not_awaited()
+        channel_message.assert_awaited_once()
+        report = channel_message.await_args.args[1]
+        self.assertIn("<tg-emoji", report)
         self.assertIn("رصيد الكاشير لدى مزود الدفع", report)
         self.assertIn("قبل الاعتماد", report)
         self.assertIn("بعد الاعتماد", report)
@@ -136,8 +153,6 @@ class AutoShamCashAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("12", report)
         self.assertIn("#693", report)
         self.assertIn("#680", report)
-        channel_report = channel_message.await_args.args[1]
-        self.assertEqual(channel_report, report)
         self.assertEqual(balance_reader.await_count, 2)
 
 

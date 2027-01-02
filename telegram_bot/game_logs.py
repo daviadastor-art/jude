@@ -1,6 +1,7 @@
 """Dedicated game-operations logging and daily report formatting."""
 from __future__ import annotations
 
+import re
 import logging
 import asyncio
 import html
@@ -9,6 +10,52 @@ from decimal import Decimal, InvalidOperation
 from config import settings
 
 logger = logging.getLogger(__name__)
+
+
+# Same line-leading custom emoji as the reference bot. Leave user data and code untouched.
+_GROUP_ICONS = {'ℹ': '5938227611720225823',
+ '⏳': '5305251768475592088',
+ '⚠': '4956611513369494230',
+ '⚡': '5949437596621872513',
+ '⛔': '4956337889593000947',
+ '✅': '5958332254848556524',
+ '✔': '5816958664656819009',
+ '❌': '5958675130677729434',
+ '🆔': '5841276284155467413',
+ '🎁': '5949305796960459634',
+ '🎟': '5431653802753159903',
+ '🎡': '6105002016457625114',
+ '🎮': '5409125874651903587',
+ '🏦': '5008131840813303418',
+ '👛': '5215420556089776398',
+ '👤': '5260399854500191689',
+ '💎': '5787435351521889877',
+ '💰': '4958926882994127612',
+ '💳': '5267300544094948794',
+ '💵': '5949625256627936027',
+ '💸': '6235445786759402354',
+ '💼': '5445221832074483553',
+ '📈': '5244837092042750681',
+ '📊': '5346141991732273337',
+ '📋': '5289888859436366020',
+ '📒': '5346132860631791153',
+ '📤': '5859743058685337405',
+ '📥': '5859418526661483121',
+ '🔄': '5940430530511114301',
+ '🔍': '5188217332748527444',
+ '🔢': '5226929552319594190',
+ '🕒': '5440621591387980068',
+ '🗑': '4958534924278694938',
+ '🧑\u200d💼': '5256143829672672750',
+ '🧾': '5444856076954520455'}
+_GROUP_ICON = re.compile(r"^(<b>)?(" + "|".join(map(re.escape, sorted(_GROUP_ICONS, key=len, reverse=True))) + ")", re.M)
+
+
+def group_text(text):
+    def replace(match):
+        icon = match[2]
+        return f'{match[1] or ""}<tg-emoji emoji-id="{_GROUP_ICONS[icon]}">{icon}</tg-emoji>'
+    return _GROUP_ICON.sub(replace, text)
 
 
 def _format_amount(value):
@@ -41,7 +88,7 @@ async def send_game_log_message(bot, text, parse_mode="HTML", uid=None, destinat
             from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
             kwargs["reply_markup"] = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="📒 سجل iChancy",callback_data=f"jlog:{uid}")]])
-        await bot.send_message(chat_id=chat_id, text=text, parse_mode=parse_mode, **kwargs)
+        await bot.send_message(chat_id=chat_id, text=group_text(text) if parse_mode=="HTML" else text, parse_mode=parse_mode, **kwargs)
         return True
     except Exception as exc:
         logger.warning("send_game_log_message failed: %s", exc)
@@ -85,7 +132,7 @@ async def wheel_event(bot, uid, result):
                 detail += ' • بانتظار التسليم'
             elif result.get('reward_amount') and result.get('prize_type')!='cash':
                 detail += f" • {result['reward_amount']:,} ل.س"
-        text = f"<b>{title}</b>\n👤 {name} • <code>{uid}</code>\n{detail}\n🎟 باقي {result['current_spins']}"
+        text = f"<b>{title}</b>\n\n👤 {name} • آيدي <code>{uid}</code>\n{detail}\n🎟 اللفات المتبقية: {result['current_spins']}"
         return await send_game_log_message(bot, text, destination="WHEEL_GROUP_ID")
     except Exception:
         logger.warning("Wheel notification unavailable")
@@ -101,7 +148,7 @@ async def last_deposit(uid):
                ORDER BY coalesce(reviewed_at,created_at) DESC LIMIT 1""",(str(uid),),'one')
         if row:
             from database.repository import SYRIA_TZ
-            return (f"\n🧾 آخر إيداع مؤكد #{row[4]} • {html.escape(str(row[1]))} • "
+            return (f"\n━━━━━━━━━━━━━━━\n📥 <b>آخر إيداع له</b> (طلب #{row[4]})\n🏦 الوسيلة: {html.escape(str(row[1]))}\n💰 المبلغ: "
                     f"{row[0]:,} ل.س • {row[3].astimezone(SYRIA_TZ):%m-%d %H:%M}\n")
     except Exception:
         logger.warning("Deposit summary unavailable")

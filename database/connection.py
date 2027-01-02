@@ -1106,6 +1106,26 @@ class DatabaseManager:
             wheel_loss_rewards_table,
             wheel_deposit_rewards_table,
             insert_default_wheel_prizes,
+            "CREATE TABLE IF NOT EXISTS wheel_photos (screen TEXT PRIMARY KEY, file_id TEXT NOT NULL)",
+            """
+            DO $$ BEGIN
+                LOCK TABLE wheel_prizes IN SHARE ROW EXCLUSIVE MODE;
+                IF NOT EXISTS (SELECT 1 FROM wheel_prizes WHERE config_key='jude10_deposit') THEN
+                    UPDATE wheel_prizes SET deleted=TRUE, is_active=FALSE WHERE NOT deleted;
+                    INSERT INTO wheel_prizes (prize_type,prize_value,weight,label,created_by,config_key) VALUES
+                      ('bonus_percent',10,5,'10%','system','jude10_deposit'),
+                      ('cash',250,0,'250','system','jude10_250'),
+                      ('nothing',0,25,'اوفر','system','jude10_nothing'),
+                      ('charge_percent',5,15,'5%','system','jude10_charge'),
+                      ('retry',1,25,'تدوير','system','jude10_retry'),
+                      ('cash',60,8,'60','system','jude10_60'),
+                      ('cash',5000,0,'5000','system','jude10_5000'),
+                      ('bot_balance_percent',3,22,'3%','system','jude10_instant'),
+                      ('cash',100,0,'100','system','jude10_100'),
+                      ('cash',200,0,'200','system','jude10_200');
+                END IF;
+            END $$;
+            """,
             alter_users_wheel_bonus,
             *alter_wheel_spins_columns,
             alter_feat_wheel_enabled,

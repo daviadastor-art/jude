@@ -487,8 +487,8 @@ async def _create_account(callback: CallbackQuery, state: FSMContext, user, user
     tg_name = callback.from_user.username or callback.from_user.first_name or "-"
     await send_game_log_message(
         bot,
-        "🆕 <b>حساب iChancy</b>\n"
+        "📒 <b>سجل iChancy</b> — 🆕 حساب جديد\n\n"
         f"👤 {html.escape(str(tg_name))} • <code>{telegram_id}</code>\n"
-        f"🎮 <code>{html.escape(username)}</code> • <code>{html.escape(str(player_id)) if player_id else 'قيد المزامنة'}</code>",
+        f"🎮 اسم الحساب: <code>{html.escape(username)}</code> • <code>{html.escape(str(player_id)) if player_id else 'قيد المزامنة'}</code>",
         uid=telegram_id,
     )

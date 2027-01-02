@@ -11,7 +11,7 @@ from aiogram import Router, F
 from aiogram.filters import StateFilter
 from telegram_bot.deposit_notice import deposit_notice, mark_deposit_prompt
 from telegram_bot.keyboards.inline import get_deposit_followup_keyboard
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, WebAppInfo, FSInputFile, InputMediaPhoto
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, WebAppInfo, InputMediaPhoto
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from config import settings
@@ -37,7 +37,7 @@ from telegram_bot.keyboards.inline import (
     get_wheel_url,
 )
 from telegram_bot.button_editor import make_keyboard_markup as InlineKeyboardMarkup
-from telegram_bot.game_logs import send_game_log_message, last_deposit
+from telegram_bot.game_logs import send_game_log_message, last_deposit, group_text
 from telegram_bot.gift_code_messages import format_code_redemption_alert
 from telegram_bot.deposit_audit import build_deposit_audit_block
 
@@ -147,6 +147,8 @@ def get_deposit_review_target(gateway, provider_review_channel=None):
     """Wish Money proofs go only to its dedicated review group (or admin fallback)."""
     if str(gateway or '').strip().lower() == 'wish_usd':
         return settings.WISH_MONEY_REVIEW_GROUP_ID or None
+    if gateway in ("sham_syp", "sham_usd"):
+        return provider_review_channel or None
     return provider_review_channel or settings.DEPOSIT_GROUP_ID or None
 
 
@@ -592,7 +594,7 @@ async def start_gift_flow(target_message, user_id, state: FSMContext, edit=False
     await _deliver_flow_message(
         target_message,
         f"🧧 <b>إهداء رصيد</b>\n\nرصيدك الحالي: <code>{safe_balance(user):,} ل.س جديدة</code>\n\n"
-        "الحد الأدنى 500 ل.س، مرتان يومياً بتوقيت سوريا.\n"
+        "الحد الأدنى 500 ل.س. إلك عمليتين باليوم للإرسال والاستلام مع بعض بتوقيت سوريا.\n"
         "تُخصم عمولة 10% من المبلغ. مثلاً إذا أرسلت 500 يصل 450 ل.س.\n\n"
         "أرسل المبلغ الذي تريد إهداءه:",
         edit=edit,
@@ -605,10 +607,10 @@ def format_deposit_admin_message(tx_id, telegram_id, username, amount, currency,
     transfer_number = html.escape(str(transfer_number))
     if ichancy_username:
         ichancy_username=html.escape(str(ichancy_username))
-    gateway_labels = {'wish_usd': 'Wish Money (USD)'}
+    gateway_labels = {'wish_usd': 'Wish Money (USD)', 'sham_syp':'شام كاش (SYP)', 'sham_usd':'شام كاش (USD)'}
     gateway_name = gateway_labels.get(gateway, gateway.upper())
     msg = (
-        "📥 <b>طلب إيداع جديد</b> • ⏳ بانتظار المراجعة\n\n"
+        f"⚠️ <b>إيداع يحتاج مراجعة</b> — {gateway_name}\n"
         f"🔖 <b>رقم الطلب:</b> <code>#{tx_id}</code>\n━━━━━━━━━━━━━━━\n"
         f"🧑‍💼 <b>المستخدم:</b> {username_text}\n"
         f"💬 <b>Telegram ID:</b> <code>{telegram_id}</code>\n"
@@ -895,17 +897,18 @@ async def deposit_to_player_game(
             ichancy_api_client.get_admin_balance
         )
         balance_details = (
-            _balance_transition("🎮 اللاعب", player_balance_before, player_balance_after)
-            + _balance_transition("🏦 الوكيل", agent_balance_before, agent_balance_after)
+            _balance_transition("👤 <b>رصيد حساب اللاعب في iChancy</b>", player_balance_before, player_balance_after)
+            + _balance_transition("🏦 <b>رصيد الكاشير (الوكيل)</b>", agent_balance_before, agent_balance_after)
         )
         extras = ' • '.join(f"{name} {value:,}" for name, value in (
             ('بونص',bonus_amount),('أكواد',promo_amount),('تعويض',cashback_amount),('حضور',checkin_amount)
         ) if value)
         breakdown = f"\nنقدي {cash_amount:,} • {extras}" if extras else ''
         log_text = (
-            f"✅ <b>شحن iChancy • {api_total_to_game:,} ل.س</b> #{tx_id}\n"
+            f"📒 <b>سجل iChancy</b> — شحن #{tx_id}\n━━━━━━━━━━━━━━━\n"
             f"👤 {html.escape(str(username))} • <code>{user_id}</code>\n"
-            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • <code>{player_id}</code>"
+            f"🎮 حساب iChancy: <code>{html.escape(str(user.get('ichancy_username') or '—'))}</code> • <code>{player_id}</code>\n"
+            f"━━━━━━━━━━━━━━━\n💵 المبلغ: <b>{api_total_to_game:,}</b> ل.س\n📌 الحالة: ✅ مكتملة\n━━━━━━━━━━━━━━━"
             f"{breakdown}{balance_details}\n👛 البوت {int(confirmation.get('bot_balance') or 0):,} ل.س"
             f"{await last_deposit(user_id)}"
         )
@@ -1070,15 +1073,16 @@ async def withdraw_from_player_game(
             )
             agent_balance_after = await _read_live_ichancy_balance(ichancy_api_client.get_admin_balance)
             balance_details = (
-                _balance_transition("🎮 اللاعب", player_balance_before, player_balance_after)
-                + _balance_transition("🏦 الوكيل", agent_balance_before, agent_balance_after)
+                _balance_transition("👤 <b>رصيد حساب اللاعب في iChancy</b>", player_balance_before, player_balance_after)
+                + _balance_transition("🏦 <b>رصيد الكاشير (الوكيل)</b>", agent_balance_before, agent_balance_after)
             )
         else:
             balance_details = "\nℹ️ تمت تسوية الرصيد ضمن عملية سحب جماعي مؤكدة من iChancy."
         log_text = (
-            f"✅ <b>سحب iChancy • {int(amount_nsp):,} ل.س</b> #{tx_id}\n"
+            f"📒 <b>سجل iChancy</b> — سحب #{tx_id}\n━━━━━━━━━━━━━━━\n"
             f"👤 {html.escape(str(username))} • <code>{user_id}</code>\n"
-            f"🎮 {html.escape(str(user.get('ichancy_username') or '—'))} • <code>{player_id}</code>"
+            f"🎮 حساب iChancy: <code>{html.escape(str(user.get('ichancy_username') or '—'))}</code> • <code>{player_id}</code>\n"
+            f"━━━━━━━━━━━━━━━\n💵 المبلغ: <b>{int(amount_nsp):,}</b> ل.س\n📌 الحالة: ✅ مكتملة\n━━━━━━━━━━━━━━━"
             f"{balance_details}\n👛 البوت {int(settlement.get('old_balance') or 0):,} ← {int(settlement.get('new_balance') or 0):,} ل.س (+{cash_credited:,})"
         )
         await send_game_log_message(bot, log_text,uid=user_id)
@@ -1301,10 +1305,10 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
     )
     await mark_deposit_prompt(bot, tx['user_telegram_id'])
     auto_log_text = (
-        f"✔️ <b>قبول إيداع {provider_label} تلقائي</b>\n\n"
-        f"📍 الطلب: <code>#{tx_id}</code>\n"
-        f"🧑‍💼 المستخدم: <code>{tx['user_telegram_id']}</code>\n"
-        f"🔢 العملية: <code>{html.escape(str(external_ref or '—'))}</code>\n"
+        f"✅ <b>إيداع مُتحقَّق منه تلقائياً</b> — {provider_label}\n"
+        f"🆔 طلب <code>#{tx_id}</code>\n━━━━━━━━━━━━━━━\n"
+        f"👤 آيدي <code>{tx['user_telegram_id']}</code>\n"
+        f"🧾 رقم العملية: <code>{html.escape(str(external_ref or '—'))}</code>\n"
         f"🪙 المبلغ: {_fmt_syp_dual(deposit_amount)}\n"
         f"🧧 البونص: <code>{bonus_amount:,} ل.س جديدة</code>"
     )
@@ -1331,11 +1335,11 @@ async def auto_approve_cash_deposit(bot, tx_id, external_ref=None, provider_labe
         )
     except Exception as exc:
         logger.warning("Could not build deposit audit report for tx #%s: %s", tx_id, exc)
-    await send_log_message(bot, auto_log_text)
     # إرسال إشعار القبول النهائي إلى قناة مزود الدفع نفسه، وليس دائماً إلى قناة Syriatel.
-    if str(provider_label).strip().lower() == 'shamcash':
-        await send_shamcash_auto_message(bot, auto_log_text)
+    if is_shamcash:
+        await send_shamcash_auto_message(bot, group_text(auto_log_text))
     else:
+        await send_log_message(bot, auto_log_text)
         await send_syriatel_auto_message(bot, auto_log_text)
     return {'ok': True, 'bonus_amount': bonus_amount, 'new_balance': safe_balance(user)}
 
@@ -1525,10 +1529,10 @@ async def process_ichancy_password(message: Message, state: FSMContext):
             await message.answer(success_text, reply_markup=keyboard, parse_mode="HTML")
             await send_game_log_message(
                 message.bot,
-                "🆕 <b>حساب iChancy</b>\n"
+                "📒 <b>سجل iChancy</b> — 🆕 حساب جديد\n\n"
                 f"👤 {html.escape(message.from_user.username or message.from_user.first_name)} • <code>{telegram_id}</code>\n"
-                f"🎮 <code>{html.escape(str(username))}</code> • <code>{player_id}</code>\n"
-                f"🏦 الوكيل {await cashier_text()}\n🕒 {repo.get_syria_now():%Y-%m-%d %H:%M}", uid=telegram_id
+                f"🎮 اسم الحساب: <code>{html.escape(str(username))}</code> • <code>{player_id}</code>\n"
+                f"🏦 رصيد الكاشير (الوكيل) الآن: <b>{await cashier_text()}</b>\n🕒 {repo.get_syria_now():%Y-%m-%d %H:%M}", uid=telegram_id
             )
         else:
             await message.answer(
@@ -1566,13 +1570,6 @@ async def process_ichancy_password(message: Message, state: FSMContext):
 # ================================================================
 
 
-WHEEL_BANNER_PATH = str((__import__('pathlib').Path(__file__).resolve().parents[2] / 'webapp' / 'judespin-banner.png'))
-WHEEL_TERMS_PATHS = [
-    str((__import__('pathlib').Path(__file__).resolve().parents[2] / 'webapp' / 'judespin-terms-1.jpg')),
-    str((__import__('pathlib').Path(__file__).resolve().parents[2] / 'webapp' / 'judespin-terms-2.jpg')),
-]
-
-
 def _wheel_bot_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [premium_button(text="فتح JudeSpin", web_app=WebAppInfo(url=get_wheel_url()), icon_custom_emoji_id="5859717477860122503", style="success")],
@@ -1603,6 +1600,13 @@ def _wheel_purchase_confirm_keyboard():
     ])
 
 
+WHEEL_TERMS = (
+    "\n🔓 تُفتح العجلة بعد أن يتجاوز مجموع إيداعاتك المعتمدة 500 ل.س جديدة.\n"
+    "🎁 بعد استيفاء الشرط، تحصل على لفة مجانية عند اعتماد إيداعك، بحد أقصى لفة مجانية واحدة في اليوم.\n"
+    "🛒 سعر اللفة الإضافية: <b>250 ل.س جديدة</b>."
+)
+
+
 def _wheel_bot_text(state):
     return (
         "🎡 <b>عجلة الحظ</b>\n\n"
@@ -1610,17 +1614,28 @@ def _wheel_bot_text(state):
         f"🆓 لفات مجانية: {int(state.get('free_spins', 0))}\n"
         f"🛒 لفات مشتراة: {int(state.get('paid_spins', 0))}\n"
         f"📊 عدد اللفات المستخدمة: {int(state.get('used_spins', 0))}\n"
-        "\n🔓 تُفتح العجلة بعد أن يتجاوز مجموع إيداعاتك المعتمدة 500 ل.س جديدة.\n"
-        "🎁 بعد استيفاء الشرط، تحصل على لفة مجانية عند اعتماد إيداعك، بحد أقصى لفة مجانية واحدة في اليوم.\n"
-        "🛒 سعر اللفة الإضافية: <b>250 ل.س جديدة</b>."
+        + WHEEL_TERMS
     )
 
 
-async def _edit_wheel_message(message, text, reply_markup):
-    """تعديل رسالة JudeSpin سواء كانت نصاً أو صورة مع caption."""
-    if getattr(message, 'photo', None):
-        return await message.edit_caption(caption=text, reply_markup=reply_markup, parse_mode="HTML")
-    return await message.edit_text(text, reply_markup=reply_markup, parse_mode="HTML")
+async def _edit_wheel_message(message, text, reply_markup, screen="menu"):
+    kwargs = dict(reply_markup=reply_markup, parse_mode="HTML")
+    photo = await asyncio.to_thread(repo.wheel_photo, screen)
+    if photo and len(text) <= 1024:
+        try:
+            return await message.edit_media(media=InputMediaPhoto(media=photo, caption=text, parse_mode="HTML"),
+                                            reply_markup=reply_markup)
+        except Exception as exc:
+            logger.warning("Wheel image unavailable for %s: %s", screen, type(exc).__name__)
+    if not getattr(message, "photo", None):
+        return await message.edit_text(text, **kwargs)
+    # Telegram cannot strip media in place. Replace only after sending the text.
+    result = await message.answer(text, **kwargs)
+    try:
+        await message.delete()
+    except Exception:
+        logger.warning("Could not remove previous wheel photo")
+    return result
 
 
 @router.callback_query(F.data == "wheel_menu")
@@ -1630,17 +1645,7 @@ async def wheel_menu_callback(callback: CallbackQuery):
         await safe_answer_callback(callback, "تعذّر تحميل بيانات عجلة الحظ.", show_alert=True)
         return
     text = _wheel_bot_text(state)
-    try:
-        await callback.message.delete()
-        await callback.message.answer_photo(
-            photo=FSInputFile(WHEEL_BANNER_PATH),
-            caption=text,
-            reply_markup=_wheel_bot_keyboard(),
-            parse_mode="HTML"
-        )
-    except Exception as exc:
-        logger.warning(f"JudeSpin banner message fallback: {exc}")
-        await _edit_wheel_message(callback.message, text, _wheel_bot_keyboard())
+    await _edit_wheel_message(callback.message, text, _wheel_bot_keyboard())
     await safe_answer_callback(callback)
 
 
@@ -1651,7 +1656,7 @@ async def wheel_buy_spin_callback(callback: CallbackQuery):
         "🛒 تأكيد شراء لفة\n\n"
         "سيتم خصم 250 ل.س جديدة من رصيدك وإضافة لفة واحدة إلى محفظتك.\n\n"
         "هل تريد المتابعة؟",
-        _wheel_purchase_confirm_keyboard()
+        _wheel_purchase_confirm_keyboard(), "buy"
     )
     await safe_answer_callback(callback)
 
@@ -1695,7 +1700,7 @@ async def wheel_prizes_callback(callback: CallbackQuery):
             await callback.message.answer("\n".join(lines[i:i+8]),parse_mode="HTML",
                                           reply_markup=_wheel_prizes_keyboard() if i+8>=len(lines) else None)
     else:
-        await _edit_wheel_message(callback.message,text,_wheel_prizes_keyboard())
+        await _edit_wheel_message(callback.message,text,_wheel_prizes_keyboard(), "prizes")
     await safe_answer_callback(callback)
 
 
@@ -1714,7 +1719,7 @@ async def wheel_buy_cancel_callback(callback: CallbackQuery):
     if not state:
         await safe_answer_callback(callback, "تعذّر تحميل بيانات العجلة.", show_alert=True)
         return
-    await _edit_wheel_message(callback.message, _wheel_bot_text(state), _wheel_bot_keyboard())
+    await _edit_wheel_message(callback.message, _wheel_bot_text(state), _wheel_bot_keyboard(), "cancel")
     await safe_answer_callback(callback, "تم إلغاء الشراء")
 
 
@@ -1727,7 +1732,7 @@ async def wheel_buy_confirm_callback(callback: CallbackQuery):
         await wheel_event(callback.bot,callback.from_user.id,result)
     if not result.get('ok'):
         message = "رصيدك غير كافٍ لشراء اللفة (السعر 250 ل.س جديدة)." if result.get('reason') == 'insufficient_balance' else "تعذّر شراء اللفة الآن."
-        await _edit_wheel_message(callback.message, f"⛔ {message}", _wheel_bot_keyboard())
+        await _edit_wheel_message(callback.message, f"⛔ {message}", _wheel_bot_keyboard(), "confirm")
         return
     state = await asyncio.to_thread(repo.get_wheel_user_state, str(callback.from_user.id), False)
     await _edit_wheel_message(
@@ -1735,27 +1740,16 @@ async def wheel_buy_confirm_callback(callback: CallbackQuery):
         "✅ تم شراء لفة بنجاح\n\n"
         f"💳 تم خصم: {result['price']:,} ل.س جديدة\n"
         f"🎟️ لفاتك الحالية: {state.get('current_spins', 0)}",
-        _wheel_bot_keyboard()
+        _wheel_bot_keyboard(), "confirm"
     )
 
 
 @router.callback_query(F.data == "wheel_terms")
 async def wheel_terms_callback(callback: CallbackQuery):
-    """إرسال صور الشروط والأحكام المرفقة من داخل شاشة JudeSpin."""
-    try:
-        await callback.message.answer_media_group([
-            InputMediaPhoto(media=FSInputFile(WHEEL_TERMS_PATHS[0])),
-            InputMediaPhoto(media=FSInputFile(WHEEL_TERMS_PATHS[1])),
-        ])
-        await callback.message.answer(
-            "📜 <b>شروط وأحكام JudeSpin</b>\n\nاقرأ الصور المرفقة قبل استخدام العجلة.",
-            reply_markup=_wheel_bot_keyboard(),
-            parse_mode="HTML",
-        )
-        await safe_answer_callback(callback, "تم إرسال الشروط والأحكام")
-    except Exception as exc:
-        logger.error(f"JudeSpin terms send failed: {exc}", exc_info=True)
-        await safe_answer_callback(callback, "تعذّر إرسال الشروط حالياً.", show_alert=True)
+    await _edit_wheel_message(callback.message,
+        "📜 <b>شروط وأحكام JudeSpin</b>\n\n" + WHEEL_TERMS.strip(),
+        _wheel_bot_keyboard(), "terms")
+    await safe_answer_callback(callback)
 
 
 # ================================================================
@@ -2322,7 +2316,8 @@ async def process_deposit_amount(message: Message, state: FSMContext):
             f"⏰ الوقت: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"🔸 الحالة: في انتظار التأكيد"
         )
-        await send_log_message(message.bot, log_text)
+        if gateway not in ("sham_syp", "sham_usd"):
+            await send_log_message(message.bot, log_text)
 
         await state.set_state(BotStates.entering_deposit_proof)
 
@@ -2657,18 +2652,19 @@ async def confirm_my_deposit_callback(callback: CallbackQuery, state: FSMContext
         admin_keyboard = InlineKeyboardMarkup(inline_keyboard=admin_keyboard_rows)
 
         # Try the configured channel first; if Telegram rejects it, privately notify admins instead.
-        await _send_deposit_review_alert(callback.bot, target_chat, admin_text, admin_keyboard, photo_id)
+        await _send_deposit_review_alert(callback.bot, target_chat, group_text(admin_text), admin_keyboard, photo_id)
 
-        await send_log_message(
-        callback.bot,
-        "📥 <b>طلب إيداع جديد</b> • ⏳ بانتظار المراجعة\n\n"
-        f"🧑‍💼 المستخدم: @{callback.from_user.username if callback.from_user.username else callback.from_user.first_name}\n"
-        f"🔖 الآيدي: <code>{telegram_id}</code>\n"
-        f"📍 رقم الطلب: <code>#{tx_id}</code>\n"
-        f"🪙 المبلغ الأصلي: <code>{amount}</code> <b>{'SYP' if currency == 'syp' else 'USD'}</b>\n"
-        f"💹 المكافئ: <code>{amount_to_save_syp:,} ل.س جديدة</code>\n"
-        f"💳 الوسيلة: <code>{gateway}</code>"
-        )
+        if gateway not in ("sham_syp", "sham_usd"):
+            await send_log_message(
+            callback.bot,
+            "📥 <b>طلب إيداع جديد</b> • ⏳ بانتظار المراجعة\n\n"
+            f"🧑‍💼 المستخدم: @{callback.from_user.username if callback.from_user.username else callback.from_user.first_name}\n"
+            f"🔖 الآيدي: <code>{telegram_id}</code>\n"
+            f"📍 رقم الطلب: <code>#{tx_id}</code>\n"
+            f"🪙 المبلغ الأصلي: <code>{amount}</code> <b>{'SYP' if currency == 'syp' else 'USD'}</b>\n"
+            f"💹 المكافئ: <code>{amount_to_save_syp:,} ل.س جديدة</code>\n"
+            f"💳 الوسيلة: <code>{gateway}</code>"
+            )
         await state.clear()
         await safe_answer_callback(callback, "تم إرسال الطلب للمراجعة!")
 
@@ -3091,7 +3087,7 @@ async def confirm_withdraw_callback(callback: CallbackQuery, state: FSMContext):
     target_chat = withdrawal_group(gateway)
     try:
         if target_chat:
-            await callback.bot.send_message(chat_id=target_chat, text=admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
+            await callback.bot.send_message(chat_id=target_chat, text=group_text(admin_text), reply_markup=admin_keyboard, parse_mode="HTML")
         else:
             await notify_admins(callback.bot, admin_text, reply_markup=admin_keyboard, parse_mode="HTML")
     except Exception as e:
@@ -4404,7 +4400,7 @@ async def gift_redeem_callback(callback: CallbackQuery, state: FSMContext):
         return
     await safe_edit_text(
         callback.message,
-        "🎟️ <b>استرداد كود هدية</b>\n\nأرسل الآن الكود الذي تريد استرداده. يُسمح باسترداد كود إداري واحد فقط خلال كل 24 ساعة لكل معرّف تيليغرام. أكواد دفعات الأدمن تضيف قيمتها فوراً إلى رصيد البوت العادي القابل للسحب:",
+        "🎟️ <b>استرداد كود هدية</b>\n\nأرسل الآن الكود الذي تريد استرداده.\nهدايا المستخدمين محدودة بعمليتين يومياً للإرسال والاستلام معاً بتوقيت سوريا.\n يُسمح باسترداد كود إداري واحد فقط خلال كل 24 ساعة لكل معرّف تيليغرام. أكواد دفعات الأدمن تضيف قيمتها فوراً إلى رصيد البوت العادي القابل للسحب:",
         parse_mode="HTML"
     )
     await state.set_state(BotStates.entering_gift_code_to_redeem)

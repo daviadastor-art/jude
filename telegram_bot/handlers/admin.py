@@ -225,6 +225,7 @@ class AdminStates(StatesGroup):
     entering_backup_interval = State()
     wheel_prize_value = State()
     wheel_prize_weight = State()
+    wheel_photo = State()
     wheel_prize_label = State()
     cb_setting = State()
     wheel_edit_prize_value = State()
@@ -384,6 +385,17 @@ def build_admin_dashboard_text(bot_settings, is_ichancy_api_alive, total_bot_bal
         text += f"{status_emoji} <code>#{tx['id']}</code> {tx['type']} - {tx['amount']:,.0f}\n"
 
     return text
+
+
+async def send_deposit_result(bot, tx, updated_chat, text):
+    if str(tx.get("payment_method") or "").strip().lower() in ("sham_syp", "sham_usd"):
+        from telegram_bot.handlers.menu import get_shamcash_auto_config, send_shamcash_auto_message
+        _, channel = get_shamcash_auto_config()
+        if channel and str(updated_chat) == str(channel):
+            return True  # The original review already shows the final decision.
+        from telegram_bot.game_logs import group_text
+        return await send_shamcash_auto_message(bot, group_text(text))
+    return await send_log_message(bot, text)
 
 
 async def send_log_message(bot, text, parse_mode="HTML"):
@@ -1672,7 +1684,7 @@ async def approve_dep_callback(callback: CallbackQuery):
         f"{audit_details}"
     )
     original_text = getattr(callback.message, 'html_text', None) or getattr(callback.message, 'caption', None) or ''
-    await safe_edit_status_message(
+    updated = await safe_edit_status_message(
         callback.message,
         append_final_status(original_text, deposit_status),
         parse_mode="HTML"
@@ -1687,9 +1699,9 @@ async def approve_dep_callback(callback: CallbackQuery):
         label="notify_user(deposit approve)"
     )
     await _send_with_retry(
-        send_log_message(
-            callback.bot,
-            f"✔️ <b>تم قبول إيداع</b>\n\n"
+        send_deposit_result(
+            callback.bot, tx, getattr(getattr(callback.message, "chat", None), "id", None) if updated else None,
+            f"✅ <b>إيداع مقبول يدوياً</b>\n━━━━━━━━━━━━━━━\n"
             f"📍 الطلب: <code>#{tx_id}</code>\n"
             f"🧑‍💼 المستخدم: <code>{tx['user_telegram_id']}</code>\n"
             f"🪙 مبلغ الإيداع: {_fmt_syp_dual(deposit_amount)}"
@@ -2607,7 +2619,9 @@ async def process_custom_rejection(message: Message):
 
     # إشعار المستخدم + السجل
     await notify_user_about_transaction(message.bot, tx, user_text)
-    await send_log_message(message.bot, log_text)
+    if tx_type == "withdraw_bot":
+        await send_log_message(message.bot, log_text)
+    updated_chat = None
 
     # تحديث رسالة القناة الأصلية لعرض الحالة النهائية
     if pending.get('channel_chat_id') and pending.get('channel_message_id'):
@@ -2618,8 +2632,11 @@ async def process_custom_rejection(message: Message):
                 text=f"⛔ <b>تم رفض الطلب #{tx_id}</b>\n🖋️ السبب: {html.escape(reason)}",
                 parse_mode="HTML"
             )
+            updated_chat = pending['channel_chat_id']
         except Exception as e:
             logger.warning(f"Could not update channel message after rejection: {e}")
+    if tx_type != "withdraw_bot":
+        await send_deposit_result(message.bot, tx, updated_chat, log_text)
 
     await message.answer(f"⛔ رُفض الطلب <code>#{tx_id}</code> وحفظ السبب وإشعار المستخدم بنجاح.", parse_mode="HTML")
     await asyncio.to_thread(repo.clear_pending_rejection, message.from_user.id)
@@ -2667,7 +2684,7 @@ async def dep_reject_reason_callback(callback: CallbackQuery, state: FSMContext)
     await safe_answer_callback(callback, "⏳ جارٍ رفض الإيداع...")
     await asyncio.to_thread(repo.update_transaction_status, tx_id, 'rejected', reviewed_by=callback.from_user.id)
     await asyncio.to_thread(repo.update_transaction_rejection_reason, tx_id, reason)
-    await safe_edit_text(callback.message, f"⛔ تم رفض طلب الإيداع <code>#{tx_id}</code>\n🖋️ السبب: {reason}", parse_mode="HTML")
+    updated = await safe_edit_text(callback.message, f"⛔ تم رفض طلب الإيداع <code>#{tx_id}</code>\n🖋️ السبب: {reason}", parse_mode="HTML")
     await _send_with_retry(
         notify_user_about_transaction(
             callback.bot,
@@ -2679,8 +2696,8 @@ async def dep_reject_reason_callback(callback: CallbackQuery, state: FSMContext)
         label="notify_user(dep reject)"
     )
     await _send_with_retry(
-        send_log_message(
-            callback.bot,
+        send_deposit_result(
+            callback.bot, tx, getattr(getattr(callback.message, "chat", None), "id", None) if updated else None,
             f"⛔ <b>تم رفض طلب الإيداع</b>\n\n"
             f"📍 الطلب: <code>#{tx_id}</code>\n"
             f"🧑‍💼 المستخدم: <code>{tx['user_telegram_id']}</code>\n"
@@ -3604,6 +3621,7 @@ def value_text(kind, value):
 
 def wheel_admin_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="🖼 صور أزرار العجلة", callback_data="wp_photo")],
         [premium_button(text="➕ إضافة جائزة", callback_data="adm_wheel_add")],
         [premium_button(text="📋 الجوائز الحالية", callback_data="adm_wheel_prizes"), premium_button(text="📜 سجل النتائج", callback_data="adm_wheel_history")],
         [premium_button(text="🎁 إهداء لفات لمستخدم", callback_data="adm_wheel_gift")],
@@ -3624,6 +3642,66 @@ async def adm_wheel_menu_callback(callback: CallbackQuery, state: FSMContext):
         f"{await wheel_total()}",
         reply_markup=wheel_admin_keyboard(), parse_mode="HTML")
     await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data == "wp_photo")
+async def wheel_photos(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    rows = [[premium_button(text=title, callback_data="wp_photo:"+key)]
+            for key, title in repo.WHEEL_SCREENS.items()]
+    rows.append([premium_button(text="رجوع", callback_data="adm_wheel_menu")])
+    await safe_edit_text(callback.message, "اختار الزر اللي بدك تغيّر صورته.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await safe_answer_callback(callback)
+
+
+@router.callback_query(F.data.startswith("wp_photo:"))
+async def choose_wheel_photo(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    key = callback.data.split(":")[1]
+    if key not in repo.WHEEL_SCREENS:
+        return await safe_answer_callback(callback, "الزر غير متاح")
+    await state.clear()
+    if callback.data.endswith(":remove"):
+        ok = await asyncio.to_thread(repo.set_wheel_photo, key, None)
+        await safe_answer_callback(callback, "تم حذف الصورة" if ok else "ما في صورة للحذف")
+        return await safe_edit_text(callback.message, repo.WHEEL_SCREENS[key], reply_markup=wheel_admin_keyboard())
+    await state.set_state(AdminStates.wheel_photo)
+    await state.update_data(screen=key)
+    rows = [[premium_button(text="رجوع", callback_data="wp_photo")]]
+    if await asyncio.to_thread(repo.wheel_photo, key):
+        rows.insert(0, [premium_button(text="حذف الصورة", callback_data=callback.data+":remove")])
+    await safe_edit_text(callback.message, "ابعث صورة لـ «"+repo.WHEEL_SCREENS[key]+"» وبتنحفظ فوراً.",
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await safe_answer_callback(callback)
+
+
+@router.message(AdminStates.wheel_photo)
+async def upload_wheel_photo(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    if not message.photo or message.media_group_id:
+        return await message.answer("ابعث صورة واحدة فقط.")
+    key = (await state.get_data()).get("screen")
+    if not await asyncio.to_thread(repo.set_wheel_photo, key, message.photo[-1].file_id):
+        return await message.answer("تعذّر حفظ الصورة. جرّب مرة تانية.")
+    await state.clear()
+    await message.answer("✅ انحفظت صورة «"+repo.WHEEL_SCREENS[key]+"».", reply_markup=wheel_admin_keyboard())
+
+
+@router.callback_query(F.data.regexp(r"^wp_bonus:[0-9]+:[0-2]$"))
+async def change_bonus(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    _, pid, idx = callback.data.split(":")
+    kind = repo.WHEEL_BONUSES[int(idx)]
+    ok = await asyncio.to_thread(repo.set_wheel_bonus, int(pid), kind)
+    await safe_answer_callback(callback, "تم التعديل" if ok else "تعذّر التعديل")
+    if ok:
+        await safe_edit_text(callback.message, WHEEL_PRIZE_TYPES[kind], reply_markup=wheel_admin_keyboard())
 
 
 @router.callback_query(F.data == "adm_wheel_add")
@@ -3733,15 +3811,15 @@ async def adm_wheel_prizes_callback(callback: CallbackQuery, state: FSMContext =
         text += "حتى تطابق فرص الفوز النسب المدخلة، خلّي المجموع 100%.\n"
     rows = []
     offset=int(callback.data.split(':')[1]) if callback.data.startswith('wp_page:') else 0
-    for p in prizes[offset:offset+8]:
+    for p in prizes[offset:offset+10]:
         status = '✅' if p.get('is_active') else '⛔'
-        text += f"{status} {html.escape(str(p['label'])[:40])} • {pct(p['weight'])}\n"
+        text += f"{status} {html.escape(str(p['label'])[:40])} • {WHEEL_PRIZE_TYPES.get(p['prize_type'],'')} • {pct(p['weight'])}\n"
         rows.append([premium_button(text=f"✏️ {str(p['label'])[:30]} • {pct(p['weight'])}", callback_data=f"adm_wheel_edit_{p['id']}")])
         if p.get('is_active'): rows.append([premium_button(text=f"⛔ تعطيل {str(p['label'])[:30]}", callback_data=f"adm_wheel_disable_{p['id']}")])
     if offset:
-        rows.append([premium_button(text="السابق",callback_data=f"wp_page:{max(0,offset-8)}")])
-    if len(prizes)>offset+8:
-        rows.append([premium_button(text="التالي",callback_data=f"wp_page:{offset+8}")])
+        rows.append([premium_button(text="السابق",callback_data=f"wp_page:{max(0,offset-10)}")])
+    if len(prizes)>offset+10:
+        rows.append([premium_button(text="التالي",callback_data=f"wp_page:{offset+10}")])
     rows.append([premium_button(text="↩️ رجوع", callback_data="adm_wheel_menu")])
     await safe_edit_text(callback.message, text[:3900], reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML"); await safe_answer_callback(callback)
 
@@ -3761,6 +3839,8 @@ async def adm_wheel_prize_edit_callback(callback: CallbackQuery, state: FSMConte
         [premium_button(text="✏️ تعديل الاسم",callback_data=f"wp:name:{prize_id}"),premium_button(text="🗑 حذف الجائزة",callback_data=f"wp:remove:{prize_id}")],
         *([[premium_button(text="تفعيل",callback_data=f"wp:enable:{prize_id}")]] if not prize['is_active'] else []),
         *([[premium_button(text="🪙 تعديل قيمة الجائزة", callback_data=f"adm_wheel_edit_value_{prize_id}")]] if prize['prize_type'] not in ('item','nothing') else []),
+        *[[premium_button(text="تغيير إلى "+WHEEL_PRIZE_TYPES[k], callback_data=f"wp_bonus:{prize_id}:{i}")]
+          for i,k in enumerate(repo.WHEEL_BONUSES) if kind in repo.WHEEL_BONUSES and k != kind],
         [premium_button(text="📈 تعديل نسبة الفوز", callback_data=f"adm_wheel_edit_weight_{prize_id}")],
         [premium_button(text="↩️ رجوع للجوائز", callback_data="adm_wheel_prizes")],
     ])

@@ -1943,6 +1943,54 @@ def gift_net_amount(amount):
     return amount - amount // 10
 
 
+WHEEL_SCREENS = {
+    "menu": "واجهة العجلة", "terms": "الشروط والأحكام", "prizes": "الجوائز",
+    "buy": "شراء اللفة", "confirm": "نتيجة الشراء", "cancel": "إلغاء الشراء",
+}
+
+
+def wheel_photo(screen):
+    row = DatabaseManager.execute_query("SELECT file_id FROM wheel_photos WHERE screen=%s", (screen,), fetch="one")
+    return row[0] if row else None
+
+
+def set_wheel_photo(screen, photo):
+    if screen not in WHEEL_SCREENS:
+        return False
+    if photo:
+        return bool(DatabaseManager.execute_query("""
+            INSERT INTO wheel_photos(screen,file_id) VALUES (%s,%s)
+            ON CONFLICT(screen) DO UPDATE SET file_id=EXCLUDED.file_id RETURNING screen
+        """, (screen, photo), fetch="one"))
+    return bool(DatabaseManager.execute_query("DELETE FROM wheel_photos WHERE screen=%s RETURNING screen", (screen,), fetch="one"))
+
+
+WHEEL_BONUSES = ("bonus_percent", "charge_percent", "bot_balance_percent")
+
+
+def set_wheel_bonus(pid, kind):
+    if kind not in WHEEL_BONUSES:
+        return False
+    return bool(DatabaseManager.execute_query("""
+        UPDATE wheel_prizes SET prize_type=%s WHERE id=%s AND NOT deleted
+        AND prize_type IN %s RETURNING id""", (kind, pid, WHEEL_BONUSES), fetch="one"))
+
+
+GIFT_LIMIT = "وصلت لحد الهدايا اليومي. مسموح عمليتين بالمجموع بين الإرسال والاستلام. جرّب غداً بتوقيت سوريا."
+
+
+def _gift_limit_reached(cursor, uid):
+    # Both callers already hold the same user's row lock.
+    cursor.execute("""
+        WITH day_start AS (SELECT date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Damascus')
+                                    AT TIME ZONE 'Asia/Damascus' AS t)
+        SELECT (SELECT count(*) FROM gifts, day_start WHERE sender_telegram_id=%s AND created_at>=t)
+             + (SELECT count(*) FROM gifts, day_start WHERE receiver_telegram_id=%s AND is_redeemed
+                AND redeemed_at>=t AND sender_telegram_id ~ '^[0-9]+$')
+    """, (uid, uid))
+    return cursor.fetchone()[0] >= 2
+
+
 def create_gift(sender_id, amount, code, receiver_id=None):
     """إنشاء كود إهداء رصيد من مستخدم لمستخدم بشكل ذري وآمن.
 
@@ -1972,15 +2020,9 @@ def create_gift(sender_id, amount, code, receiver_id=None):
             conn.rollback()
             return False, "لم يتم العثور على حسابك. الرجاء استخدام /start أولاً."
 
-        cursor.execute(
-            """SELECT COUNT(*) FROM gifts WHERE sender_telegram_id = %s
-               AND created_at >= (date_trunc('day', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Damascus')
-                                  AT TIME ZONE 'Asia/Damascus')""",
-            (sender_tid,)
-        )
-        if cursor.fetchone()[0] >= 2:
+        if _gift_limit_reached(cursor, sender_tid):
             conn.rollback()
-            return False, "وصلت لحد الإهداء اليومي (مرتين). جرّب غداً بتوقيت سوريا."
+            return False, GIFT_LIMIT
 
         sender_balance = int(sender_row[0] or 0)
         if sender_balance < amount_int:
@@ -2575,6 +2617,10 @@ def redeem_gift(code, receiver_id):
             if cursor.fetchone():
                 conn.rollback()
                 return False, "⏳ يُسمح باستخدام كود واحد فقط كل 24 ساعة لكل معرّف تيليغرام."
+
+        elif str(sender_telegram_id).isdigit() and _gift_limit_reached(cursor, receiver_tid):
+            conn.rollback()
+            return False, GIFT_LIMIT
 
         cursor.execute(
             """
@@ -5469,7 +5515,7 @@ def create_wheel_prize(prize_type, prize_value, weight, label, created_by=None):
 
 def list_wheel_prizes(include_inactive=True):
     where = 'WHERE NOT deleted' if include_inactive else 'WHERE NOT deleted AND is_active = TRUE'
-    return DatabaseManager.execute_query_dict(f"SELECT * FROM wheel_prizes {where} ORDER BY id DESC", fetch='all')
+    return DatabaseManager.execute_query_dict(f"SELECT * FROM wheel_prizes {where} ORDER BY id", fetch='all')
 
 
 def disable_wheel_prize(prize_id):

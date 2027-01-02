@@ -10,6 +10,24 @@ from database import jude_cashback as cb
 from database import repository as repo
 
 
+class WheelPhotoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_screen_photo_is_optional(self):
+        from telegram_bot.handlers import menu
+        from unittest.mock import AsyncMock
+        msg = AsyncMock()
+        msg.photo = None
+        with patch.object(repo, 'wheel_photo', side_effect=[None, 'image', None]):
+            await menu._edit_wheel_message(msg,'wheel',None)
+            msg.edit_text.assert_awaited_once()
+            msg.edit_media.assert_not_awaited()
+            await menu._edit_wheel_message(msg,'buy',None,'buy')
+            self.assertEqual(msg.edit_media.await_args.kwargs['media'].caption,'buy')
+            msg.photo = ['image']
+            await menu._edit_wheel_message(msg,'terms',None,'terms')
+            msg.answer.assert_awaited_once_with('terms',reply_markup=None,parse_mode='HTML')
+            msg.delete.assert_awaited_once()
+
+
 class BoundaryTests(unittest.TestCase):
     def test_payout_bounds(self):
         self.assertEqual(cb.reward(999,cb.DEFAULT,'daily'),0)
@@ -39,8 +57,46 @@ class RewardsTests(unittest.TestCase):
         cb.DB.create_tables()
         with cb.tx() as c:
             c.execute("INSERT INTO users(telegram_id,player_id,bot_balance) VALUES('723','75',10000)")
-            c.execute("UPDATE wheel_prizes SET weight=0")
+            if self._testMethodName != 'test_new_defaults':
+                c.execute("UPDATE wheel_prizes SET weight=0")
             c.execute("UPDATE jude_cb_config SET installed='2026-01-01'")
+
+    def test_new_defaults(self):
+        rows=repo.list_wheel_prizes()
+        self.assertEqual([(r['label'],r['weight']) for r in rows],
+                         list(zip('10% 250 اوفر 5% تدوير 60 5000 3% 100 200'.split(),[5,0,25,15,25,8,0,22,0,0])))
+        self.assertEqual(len(repo.get_wheel_user_state('723')['prizes']),10)
+        self.assertTrue(repo.set_wheel_bonus(rows[3]['id'],'bonus_percent'))
+        repo.delete_wheel_prize(rows[0]['id'])
+        repo.update_wheel_prize(rows[1]['id'],weight=7)
+        self.assertTrue(repo.set_wheel_photo('buy','a'))
+        cb.DB.create_tables()
+        self.assertEqual(repo.wheel_photo('buy'),'a')
+        self.assertIsNone(repo.wheel_photo('menu'))
+        self.assertTrue(repo.set_wheel_photo('buy',None))
+        rows=repo.list_wheel_prizes()
+        self.assertEqual((len(rows),rows[0]['weight'],rows[2]['prize_type']),(9,7,'bonus_percent'))
+
+    def test_shared_gift_limit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with cb.tx() as c:
+            c.execute("INSERT INTO users(telegram_id,bot_balance) VALUES('724',10000),('725',10000),('726',10000)")
+        for uid,code in [('723','A'),('724','B'),('724','C'),('725','D')]:
+            self.assertTrue(repo.create_gift(uid,500,code)[0])
+        self.assertFalse(repo.create_gift('724',500,'X')[0])
+        self.assertFalse(repo.redeem_gift('A','724')[0])
+        with ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(lambda x: repo.redeem_gift(x,'723')[0],['B','C']))
+        self.assertEqual(sum(results),1)
+        self.assertFalse(repo.create_gift('723',500,'Y')[0])
+        for code in ['A','D']:
+            self.assertTrue(repo.redeem_gift(code,'726')[0])
+        self.assertFalse(repo.create_gift('726',500,'Z')[0])
+        left='C' if results[0] else 'B'
+        self.assertFalse(repo.redeem_gift(left,'726')[0])
+        with cb.tx() as c:
+            c.execute("UPDATE gifts SET redeemed_at=now()-interval '1 day' WHERE receiver_telegram_id='726'")
+        self.assertTrue(repo.redeem_gift(left,'726')[0])
 
     def test_wheel(self):
         small=repo.create_wheel_prize('item',0,0,'phone','1')
