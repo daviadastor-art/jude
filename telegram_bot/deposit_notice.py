@@ -65,16 +65,31 @@ def claim_receipts():
             ORDER BY ready_at,id LIMIT 10 FOR UPDATE SKIP LOCKED
         )
         UPDATE wallet_receipts r SET ready_at=now()+interval '5 minutes', attempts=attempts+1
-        FROM due WHERE r.id=due.id RETURNING r.id,r.uid,r.amount,r.balance,r.attempts
+        FROM due WHERE r.id=due.id RETURNING r.id,r.uid,r.amount,r.balance,r.attempts,r.kind
     """, fetch="all") or []
 
 
 async def deliver_receipt(bot, row):
-    rid, uid, amount, balance, attempts = row
+    rid, uid, amount, balance, attempts, kind = row
     delay = None
     try:
-        await bot.send_message(chat_id=int(uid), text=wallet_notice(amount, balance),
-                               parse_mode="HTML", reply_markup=get_deposit_followup_keyboard())
+        if kind == "spins":
+            from aiogram.types import InlineKeyboardMarkup
+            from telegram_bot.keyboards.premium import premium_button
+            text = (f"🎡 <b>وصلتك هدية من الإدارة!</b>\n\n🎁 عدد اللفات المجانية: <b>{amount:,}</b>\n"
+                    f"🎟 لفاتك بعد الهدية: <b>{balance:,}</b>")
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+                premium_button(text="🎡 عجلة الحظ", callback_data="wheel_menu")]])
+        else:
+            keyboard = get_deposit_followup_keyboard()
+            if kind == "welcome":
+                text = receipt("أهلاً فيك بجود!", [
+                    "🎮 تأكّد حسابك الأول على iChancy.",
+                    f"🎁 هديتك الترحيبية: <b>{amount:,} ل.س</b>",
+                ], balance)
+            else:
+                text = wallet_notice(amount, balance)
+        await bot.send_message(chat_id=int(uid), text=text, parse_mode="HTML", reply_markup=keyboard)
     except TelegramRetryAfter as exc:
         delay = exc.retry_after + 1
     except (TelegramForbiddenError, TelegramBadRequest) as exc:

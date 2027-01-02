@@ -66,18 +66,39 @@ def update_user_terms(telegram_id, accepted=True):
 
 
 def update_user_ichancy_details(telegram_id, username, password, email, player_id):
-    query = """
-    UPDATE users
-    SET ichancy_username = %s, ichancy_password = %s, ichancy_email = %s, player_id = %s,
-        ichancy_created_at = CASE
-            WHEN NULLIF(TRIM(COALESCE(%s, '')), '') IS NOT NULL
-                THEN COALESCE(ichancy_created_at, CURRENT_TIMESTAMP)
-            ELSE ichancy_created_at
-        END
-    WHERE telegram_id = %s
-    """
-    normalized_player_id = str(player_id) if player_id is not None else None
-    DatabaseManager.execute_query(query, (username, password, email, normalized_player_id, username, str(telegram_id)))
+    # Both direct registration and delayed player-ID confirmation use this write.
+    # Consume the first link even if disabled so reconnecting never earns a second chance.
+    pid = str(player_id).strip() if player_id else None
+    DatabaseManager.execute_query("""
+        SET LOCAL jude.welcome = 'on';
+        WITH first_link AS (
+            INSERT INTO first_game_links(uid,amount)
+            SELECT u.telegram_id, CASE WHEN cfg.enabled AND NOT COALESCE(u.is_banned,FALSE)
+                AND NULLIF(btrim(u.player_id),'') IS NULL THEN cfg.amount ELSE 0 END
+            FROM users u CROSS JOIN welcome_config cfg
+            WHERE u.telegram_id=%s AND NULLIF(%s,'') IS NOT NULL AND cfg.id=1
+            ON CONFLICT(uid) DO NOTHING RETURNING amount
+        )
+        UPDATE users SET ichancy_username=%s, ichancy_password=%s, ichancy_email=%s, player_id=%s,
+            ichancy_created_at=CASE WHEN NULLIF(btrim(%s),'') IS NOT NULL
+                THEN COALESCE(ichancy_created_at,now()) ELSE ichancy_created_at END,
+            bot_balance=CASE WHEN EXISTS (SELECT 1 FROM first_link WHERE amount>0)
+                THEN coalesce(bot_balance,0)+(SELECT amount FROM first_link) ELSE bot_balance END
+        WHERE telegram_id=%s
+    """, (str(telegram_id), pid, username, password, email, pid, username, str(telegram_id)))
+
+
+def welcome_settings(*, enabled=None, amount=None):
+    if amount is not None:
+        if not 0 < amount <= 9223372036854775807:
+            raise ValueError("invalid welcome gift")
+        return DatabaseManager.execute_query_dict(
+            "UPDATE welcome_config SET amount=%s WHERE id=1 RETURNING enabled,amount", (amount,), fetch="one")
+    if enabled is not None:
+        return DatabaseManager.execute_query_dict(
+            "UPDATE welcome_config SET enabled=%s WHERE id=1 AND (NOT %s OR amount>0) RETURNING enabled,amount",
+            (enabled,enabled), fetch="one")
+    return DatabaseManager.execute_query_dict("SELECT enabled,amount FROM welcome_config WHERE id=1", fetch="one")
 
 
 def get_ichancy_account_user_ids():
@@ -5551,6 +5572,40 @@ def get_wheel_history(limit=50):
     return DatabaseManager.execute_query_dict("""SELECT ws.*, u.telegram_username FROM wheel_spins ws
                                                LEFT JOIN users u ON u.telegram_id = ws.telegram_id
                                                ORDER BY ws.created_at DESC LIMIT %s""", (int(limit),), fetch='all')
+
+
+def spin_gift_count():
+    row = DatabaseManager.execute_query(
+        "SELECT count(*) FROM users WHERE NOT coalesce(is_banned,false) AND telegram_id ~ '^[1-9][0-9]*$'",
+        fetch='one')
+    return row[0]
+
+
+def award_spin_gift(token, admin_id, target, amount, expected):
+    """One confirmed gift per token. Abort if the audience size changed."""
+    if not token or not 1 <= amount <= 1000 or expected < 1:
+        raise ValueError("invalid spin gift")
+    row = DatabaseManager.execute_query("""
+        WITH recipients AS MATERIALIZED (
+            SELECT telegram_id FROM users WHERE NOT coalesce(is_banned,false)
+            AND telegram_id ~ '^[1-9][0-9]*$' AND (%s::text IS NULL OR telegram_id=%s)
+        ), batch AS (
+            INSERT INTO spin_gift_batches(token,admin_id,target_uid,amount)
+            SELECT %s,%s,%s,%s WHERE (SELECT count(*) FROM recipients)=%s
+            ON CONFLICT DO NOTHING RETURNING amount
+        ), credited AS (
+            INSERT INTO wheel_wallets(telegram_id,free_spins)
+            SELECT telegram_id,b.amount FROM recipients CROSS JOIN batch b ORDER BY telegram_id
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                free_spins=wheel_wallets.free_spins+excluded.free_spins,updated_at=now()
+            RETURNING telegram_id,free_spins+paid_spins AS remaining
+        ), notices AS (
+            INSERT INTO wallet_receipts(uid,amount,balance,kind)
+            SELECT telegram_id,%s,remaining,'spins' FROM credited RETURNING id
+        )
+        SELECT count(*) FROM notices
+    """, (target,target,token,str(admin_id),target,amount,expected,amount), fetch='one')
+    return row[0]
 
 
 def gift_wheel_spins_atomic(telegram_id, amount, created_by=None):

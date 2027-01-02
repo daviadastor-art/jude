@@ -230,6 +230,8 @@ class AdminStates(StatesGroup):
     cb_setting = State()
     wheel_edit_prize_value = State()
     wheel_edit_prize_weight = State()
+    welcome_amount = State()
+    wheel_gift_confirm = State()
     wheel_gift_user_id = State()
     wheel_gift_amount = State()
     game_codes_count = State()
@@ -265,6 +267,7 @@ def get_admin_keyboard():
         [premium_button(text="📣 إرسال رسالة للمستخدمين", callback_data="adm_broadcast")],
         [premium_button(text="🎟️ إنشاء أكواد", callback_data="adm_game_codes_create"), premium_button(text="📊 حالة الأكواد", callback_data="adm_game_codes_status")],
         [premium_button(text="🗄️ نسخ احتياطي", callback_data="adm_backup_menu")],
+        [premium_button(text="🎁 الهدية الترحيبية", callback_data="adm_welcome")],
         [premium_button(text="🎡 عجلة الحظ", callback_data="adm_wheel_menu")],
         [
             premium_button(text="🎟️ إنشاء كود هدية", callback_data="adm_create_bot_gift"),
@@ -303,6 +306,7 @@ def get_admin_dashboard_keyboard(refresh_callback="caesar_control_panel"):
         [premium_button(text="📣 إرسال رسالة للمستخدمين", callback_data="adm_broadcast")],
         [premium_button(text="🎟️ إنشاء أكواد", callback_data="adm_game_codes_create"), premium_button(text="📊 حالة الأكواد", callback_data="adm_game_codes_status")],
         [premium_button(text="🗄️ نسخ احتياطي", callback_data="adm_backup_menu")],
+        [premium_button(text="🎁 الهدية الترحيبية", callback_data="adm_welcome")],
         [premium_button(text="🎡 عجلة الحظ", callback_data="adm_wheel_menu")],
         [
             premium_button(text="🧪 فحص النظام والمحاكاة", callback_data="adm_system_probe"),
@@ -3624,7 +3628,7 @@ def wheel_admin_keyboard():
         [premium_button(text="🖼 صور أزرار العجلة", callback_data="wp_photo")],
         [premium_button(text="➕ إضافة جائزة", callback_data="adm_wheel_add")],
         [premium_button(text="📋 الجوائز الحالية", callback_data="adm_wheel_prizes"), premium_button(text="📜 سجل النتائج", callback_data="adm_wheel_history")],
-        [premium_button(text="🎁 إهداء لفات لمستخدم", callback_data="adm_wheel_gift")],
+        [premium_button(text="🎁 إهداء لفات", callback_data="adm_wheel_gift")],
         [premium_button(text="↩️ لوحة التحكم", callback_data="caesar_control_panel")],
     ])
 
@@ -3929,35 +3933,146 @@ async def adm_wheel_history_callback(callback: CallbackQuery):
     await safe_edit_text(callback.message, text[:3900] or 'لا توجد نتائج بعد.', reply_markup=wheel_admin_keyboard(), parse_mode="HTML"); await safe_answer_callback(callback)
 
 
-@router.callback_query(F.data == "adm_wheel_gift")
+def welcome_panel(cfg):
+    active = cfg["enabled"]
+    text = (
+        "🎁 <b>الهدية الترحيبية</b>\n\n"
+        f"الحالة: {'🟢 مفعّلة' if active else '🔴 متوقفة'}\n"
+        f"المبلغ لكل لاعب: <b>{cfg['amount']:,} ل.س</b>\n\n"
+        "بتنضاف لرصيد البوت مرة واحدة لما يتأكّد أول حساب iChancy للاعب. "
+        "فكّ الربط وإنشاء حساب جديد ما بيعطي هدية ثانية."
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="✏️ تحديد مبلغ الهدية", callback_data="adm_welcome_amount")],
+        [premium_button(text="إيقاف الهدية" if active else "تفعيل الهدية",
+                        callback_data="adm_welcome_off" if active else "adm_welcome_on")],
+        [premium_button(text="↩️ لوحة التحكم", callback_data="caesar_control_panel")],
+    ])
+    return text, keyboard
+
+
+@router.callback_query(F.data.in_({"adm_welcome","adm_welcome_on","adm_welcome_off","adm_welcome_amount"}))
+async def welcome_admin(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    if callback.data == "adm_welcome_amount":
+        await state.set_state(AdminStates.welcome_amount)
+        await safe_edit_text(callback.message, "قديش بدك تكون الهدية بالليرة؟ اكتب المبلغ، مثلاً 500.",
+                             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                                 premium_button(text="إلغاء", callback_data="adm_welcome")]]))
+    else:
+        enabled = {"adm_welcome_on":True, "adm_welcome_off":False}.get(callback.data)
+        cfg = await asyncio.to_thread(repo.welcome_settings, enabled=enabled)
+        if not cfg:
+            return await safe_answer_callback(callback, "حدّد مبلغ الهدية أولاً.", show_alert=True)
+        text, keyboard = welcome_panel(cfg)
+        await safe_edit_text(callback.message, text, reply_markup=keyboard)
+    await safe_answer_callback(callback)
+
+
+@router.message(AdminStates.welcome_amount)
+async def welcome_amount(message: Message, state: FSMContext):
+    if not await ensure_admin_message(message, state):
+        return
+    raw = (message.text or "").strip().replace(",", "").replace("٬","")
+    if not raw.isdecimal() or len(raw)>19 or not 0 < int(raw) <= 9223372036854775807:
+        return await message.answer("اكتب مبلغ صحيح أكبر من صفر بالليرة.")
+    cfg = await asyncio.to_thread(repo.welcome_settings, amount=int(raw))
+    await state.clear()
+    text, keyboard = welcome_panel(cfg)
+    await message.answer("✅ انحفظ المبلغ.\n\n"+text, reply_markup=keyboard, parse_mode="HTML")
+
+
+def spin_cancel():
+    return [premium_button(text="إلغاء", callback_data="adm_wheel_menu")]
+
+
+@router.callback_query(F.data.in_({"adm_wheel_gift","spin_one","spin_all"}))
 async def adm_wheel_gift_callback(callback: CallbackQuery, state: FSMContext):
-    if not await ensure_admin_callback(callback): return
-    await state.clear(); await safe_edit_text(callback.message, "🎁 أرسل Telegram ID للمستخدم الذي تريد إهداءه لفات:", parse_mode="HTML"); await state.set_state(AdminStates.wheel_gift_user_id); await safe_answer_callback(callback)
+    if not await ensure_admin_callback(callback):
+        return
+    await state.clear()
+    rows = []
+    if callback.data == "adm_wheel_gift":
+        text = "🎁 لمين بدك تهدي لفات؟"
+        rows = [[premium_button(text="👤 لمستخدم واحد", callback_data="spin_one")],
+                [premium_button(text="👥 لكل المستخدمين", callback_data="spin_all")]]
+    elif callback.data == "spin_one":
+        text = "أرسل آيدي المستخدم على تيليغرام."
+        await state.set_state(AdminStates.wheel_gift_user_id)
+    else:
+        text = "قديش بدك تهدي لكل مستخدم غير محظور؟ اكتب 1 للفة واحدة."
+        await state.update_data(gift_all=True)
+        await state.set_state(AdminStates.wheel_gift_amount)
+    await safe_edit_text(callback.message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows+[spin_cancel()]))
+    await safe_answer_callback(callback)
 
 
 @router.message(AdminStates.wheel_gift_user_id)
 async def process_wheel_gift_user_id(message: Message, state: FSMContext):
-    if not await ensure_admin_message(message, state): return
-    tid = (message.text or '').strip()
-    user = await asyncio.to_thread(repo.get_user, tid)
-    if not user:
-        await message.answer("⚠️ <b>المستخدم غير موجود</b>\n\nتحقق من المعرّف ثم أعد إرساله."); return
-    await state.update_data(wheel_gift_user_id=tid, wheel_gift_username=user.get('telegram_username') or 'بدون معرف')
-    await message.answer(f"👤 المستخدم: <b>{html.escape(user.get('telegram_username') or 'بدون معرف')}</b>\n🔖 ID: <code>{tid}</code>\n\nأرسل عدد اللفات التي تريد إهداءها:", parse_mode="HTML"); await state.set_state(AdminStates.wheel_gift_amount)
+    if not await ensure_admin_message(message, state):
+        return
+    tid = (message.text or "").strip()
+    user = await asyncio.to_thread(repo.get_user, tid) if tid.isdecimal() else None
+    if not user or user.get("is_banned"):
+        return await message.answer("المستخدم غير موجود أو محظور. تأكّد من الآيدي.")
+    name = html.escape(user.get("telegram_username") or "بدون معرّف")
+    await state.update_data(gift_all=False, gift_uid=tid)
+    await state.set_state(AdminStates.wheel_gift_amount)
+    await message.answer(f"👤 {name} • <code>{tid}</code>\n\nكم لفّة بدك تهديه؟ اكتب 1 للفة واحدة.",
+                         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[spin_cancel()]))
 
 
 @router.message(AdminStates.wheel_gift_amount)
 async def process_wheel_gift_amount(message: Message, state: FSMContext):
-    if not await ensure_admin_message(message, state): return
-    try:
-        amount = int((message.text or '').strip())
-        if amount <= 0 or amount > 1000: raise ValueError
-    except ValueError:
-        await message.answer("⚠️ <b>العدد غير صحيح</b>\n\nأرسل عدداً صحيحاً من 1 إلى 1000."); return
-    data = await state.get_data(); result = await asyncio.to_thread(repo.gift_wheel_spins_atomic, data['wheel_gift_user_id'], amount, message.from_user.id); await state.clear()
-    if not result.get('ok'):
-        await message.answer("⛔ <b>تعذّر إهداء اللفات</b>\n\nتحقق من المستخدم ثم أعد المحاولة.", reply_markup=wheel_admin_keyboard()); return
-    await message.answer(f"✅ تمت إضافة <b>{amount}</b> لفة إلى المستخدم <code>{data['wheel_gift_user_id']}</code>.\nلفات المستخدم الحالية: <b>{result['current_spins']}</b>", reply_markup=wheel_admin_keyboard(), parse_mode="HTML")
+    import secrets
+    if not await ensure_admin_message(message, state):
+        return
+    raw = (message.text or "").strip()
+    if not raw.isdecimal() or not 1 <= int(raw) <= 1000:
+        return await message.answer("اكتب عدد اللفات من 1 إلى 1000.")
+    data = await state.get_data()
+    amount = int(raw)
+    if data.get("gift_all") is True:
+        count = await asyncio.to_thread(repo.spin_gift_count)
+        if not count:
+            return await message.answer("ما في مستخدمين متاحين حالياً.")
+        who = f"👥 كل المستخدمين غير المحظورين ({count:,})"
+    elif data.get("gift_uid"):
+        count = 1
+        who = f"👤 المستخدم <code>{data['gift_uid']}</code>"
+    else:
+        return await message.answer("افتح الإهداء من جديد.", reply_markup=wheel_admin_keyboard())
+    token = secrets.token_hex(12)
+    await state.update_data(gift_token=token, gift_amount=amount, gift_count=count)
+    await state.set_state(AdminStates.wheel_gift_confirm)
+    await message.answer(
+        f"🎁 <b>تأكيد إهداء اللفات</b>\n\n{who}\n🎡 لكل مستخدم: <b>{amount}</b>\n"
+        f"المجموع: <b>{amount*count:,}</b> لفة مجانية.\nرح يوصل إشعار لكل مستفيد.",
+        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [premium_button(text="✅ تأكيد الإهداء", callback_data="spin_send:"+token)], spin_cancel()]))
+
+
+@router.callback_query(F.data.startswith("spin_send:"))
+async def confirm_spin_gift(callback: CallbackQuery, state: FSMContext):
+    if not await ensure_admin_callback(callback):
+        return
+    data = await state.get_data()
+    token = callback.data.split(":",1)[1]
+    target = None if data.get("gift_all") is True else data.get("gift_uid")
+    if (not token or token != data.get("gift_token") or
+            (not target and data.get("gift_all") is not True)):
+        return await safe_answer_callback(callback, "انتهى هذا الطلب.", show_alert=True)
+    await safe_answer_callback(callback)
+    count = await asyncio.to_thread(repo.award_spin_gift, token, callback.from_user.id,
+                                    target, data["gift_amount"], data["gift_count"])
+    await state.clear()
+    if count:
+        text = f"✅ تم الإهداء إلى {count:,} مستخدم. حصة كل مستخدم {data['gift_amount']} لفة مجانية."
+    else:
+        text = "ما انضافت لفات جديدة. الطلب منفّذ سابقاً أو تغيّر عدد المستفيدين."
+    await safe_edit_text(callback.message, text, reply_markup=wheel_admin_keyboard())
 
 
 # ================================================================

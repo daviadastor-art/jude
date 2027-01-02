@@ -1181,6 +1181,27 @@ class DatabaseManager:
                 ready_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 attempts INT NOT NULL DEFAULT 0
             );
+            ALTER TABLE wallet_receipts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'credit';
+            CREATE TABLE IF NOT EXISTS welcome_config (
+                id INT PRIMARY KEY CHECK (id=1), enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                amount BIGINT NOT NULL DEFAULT 0 CHECK (amount >= 0 AND (NOT enabled OR amount>0))
+            );
+            INSERT INTO welcome_config(id) VALUES(1) ON CONFLICT DO NOTHING;
+            CREATE TABLE IF NOT EXISTS first_game_links (
+                uid TEXT PRIMARY KEY, amount BIGINT NOT NULL DEFAULT 0,
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            -- Existing players must not become new players by disconnecting iChancy.
+            INSERT INTO first_game_links(uid)
+            SELECT telegram_id FROM users WHERE NULLIF(btrim(player_id),'') IS NOT NULL
+            UNION SELECT user_telegram_id FROM transactions
+                WHERE type IN ('deposit_to_game','withdraw_from_game') AND status IN ('completed','approved')
+            ON CONFLICT DO NOTHING;
+            CREATE TABLE IF NOT EXISTS spin_gift_batches (
+                token TEXT PRIMARY KEY, admin_id TEXT NOT NULL, target_uid TEXT,
+                amount INT NOT NULL CHECK (amount BETWEEN 1 AND 1000),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
             CREATE INDEX IF NOT EXISTS wallet_receipts_due ON wallet_receipts(ready_at,id);
             CREATE OR REPLACE FUNCTION queue_wallet_receipt() RETURNS trigger
             LANGUAGE plpgsql AS $$
@@ -1191,8 +1212,9 @@ class DatabaseManager:
                 END IF;
                 IF NEW.bot_balance > previous AND NEW.telegram_id ~ '^[1-9][0-9]*$'
                    AND current_setting('jude.deposit_receipt', true) IS DISTINCT FROM 'on' THEN
-                    INSERT INTO wallet_receipts(uid,amount,balance)
-                    VALUES(NEW.telegram_id,NEW.bot_balance-previous,NEW.bot_balance);
+                    INSERT INTO wallet_receipts(uid,amount,balance,kind)
+                    VALUES(NEW.telegram_id,NEW.bot_balance-previous,NEW.bot_balance,
+                        CASE WHEN current_setting('jude.welcome',true)='on' THEN 'welcome' ELSE 'credit' END);
                 END IF;
                 RETURN NEW;
             END $$;

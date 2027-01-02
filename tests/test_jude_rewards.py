@@ -81,6 +81,58 @@ class RewardsTests(unittest.TestCase):
                 c.execute("UPDATE wheel_prizes SET weight=0")
             c.execute("UPDATE jude_cb_config SET installed='2026-01-01'")
 
+    def test_welcome_first_confirmation(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from concurrent.futures import ThreadPoolExecutor
+        from telegram_bot.deposit_notice import claim_receipts, deliver_receipt
+        self.assertFalse(repo.welcome_settings()['enabled'])
+        self.assertFalse(repo.welcome_settings(enabled=True))
+        repo.welcome_settings(amount=500)
+        repo.create_user("724")
+        repo.update_user_ichancy_details("724","disabled","p","e","123")
+        self.assertTrue(repo.welcome_settings(enabled=True)['enabled'])
+        repo.create_user("725")
+        repo.update_user_ichancy_details("725","pending","p","e",None)
+        self.assertEqual(repo.get_user("725")["bot_balance"],0)
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda _:repo.update_user_ichancy_details("725","pending","p","e","987"),range(2)))
+        repo.welcome_settings(amount=900)
+        repo.clear_ichancy_account_user_ids(["724","725"])
+        for uid in ("724","725"):
+            repo.update_user_ichancy_details(uid,"new"+uid,"p","e",uid)
+        self.assertEqual(repo.get_user("724")["bot_balance"],0)
+        self.assertEqual(repo.get_user("725")["bot_balance"],500)
+        repo.create_user("726")
+        repo.update_user_ichancy_details("726","first","p","e","1234")
+        self.assertEqual(repo.get_user("726")["bot_balance"],900)
+        rows=[row for row in claim_receipts() if row[-1]=="welcome"]
+        self.assertEqual(len(rows),2)
+        bot=AsyncMock()
+        asyncio.run(deliver_receipt(bot,rows[0]))
+        msg=bot.send_message.await_args.kwargs
+        self.assertIn("الترحيبية",msg["text"])
+        self.assertEqual(msg["reply_markup"].inline_keyboard[0][0].callback_data,"deposit_full_balance")
+
+    def test_admin_spin_gift(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from telegram_bot.deposit_notice import claim_receipts, deliver_receipt
+        with cb.tx() as c:
+            c.execute("INSERT INTO users(telegram_id,is_banned) VALUES ('724',false),('725',true)")
+        self.assertEqual(repo.spin_gift_count(),2)
+        self.assertEqual(repo.award_spin_gift("one","1","723",2,1),1)
+        self.assertEqual(repo.award_spin_gift("bad","1",None,1,3),0)
+        self.assertEqual(repo.award_spin_gift("all","1",None,1,2),2)
+        self.assertEqual(repo.award_spin_gift("all","1",None,1,2),0)
+        for uid,n in [('723',3),('724',1),('725',0)]:
+            self.assertEqual(repo.get_wheel_user_state(uid)['free_spins'],n)
+        notices=[r for r in claim_receipts() if r[-1]=='spins']
+        self.assertEqual(len(notices),3)
+        bot=AsyncMock()
+        asyncio.run(deliver_receipt(bot,notices[0]))
+        self.assertEqual(bot.send_message.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,'wheel_menu')
+
     def test_receipt_on_committed_credits_only(self):
         import asyncio
         from unittest.mock import AsyncMock
